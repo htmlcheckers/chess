@@ -1,0 +1,3 @@
+{ "name": "chess-game", "private": true, "type": "module",
+  "scripts": { "dev": "wrangler dev", "deploy": "wrangler deploy", "test": "node test/perft.js && node test/auth.js" },
+  "devDependencies": { "wrangler": "^4" } }

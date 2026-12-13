@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chess</title>
+<style>
+:root{--bg:#2a3340;--ink:#eef2f7;--mute:#a9b6c6;--lt:#c9d3df;--dk:#6f87a3;--hi:#e9c46a;--panel:#35414f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;display:grid;justify-items:center;padding:20px 12px}
+main{width:min(94vw,560px)}
+h1{font:600 2rem Palatino,"Palatino Linotype",Georgia,serif;margin:0 0 4px}
+button{font:inherit;color:inherit;background:var(--panel);border:1px solid #4b5a6b;border-radius:6px;padding:10px 14px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--hi)} button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--hi);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#status{font-size:1.1rem;min-height:1.6em;margin:8px 0} #net{color:var(--mute);margin:0;min-height:1.5em}
+#board{display:grid;grid-template-columns:repeat(8,1fr);width:100%;aspect-ratio:1;border-radius:6px;overflow:hidden}
+.sq{border:0;border-radius:0;padding:0;display:grid;place-items:center;position:relative;aspect-ratio:1}
+.lt{background:var(--lt)} .dk{background:var(--dk)}
+.sq.last{box-shadow:inset 0 0 0 100px #e9c46a55} .sq.sel{box-shadow:inset 0 0 0 4px var(--hi)} .sq.chk{box-shadow:inset 0 0 0 100px #d6453d99}
+.sq.tgt::after{content:"";position:absolute;width:26%;aspect-ratio:1;border-radius:50%;background:#1d2a3acc}
+.chip{width:66%;aspect-ratio:1;border-radius:4px;box-shadow:0 1px 3px #0006;display:block} img.chip{width:88%;border-radius:0;box-shadow:none;object-fit:contain}
+#promo{display:flex;gap:8px;margin:10px 0} .pp{width:56px;height:56px;display:grid;place-items:center;padding:0} .pp .chip{width:70%}
+#moves{color:var(--mute);margin:12px 0;max-width:70ch}
+#name,#link{flex:1;min-width:0;padding:10px;border-radius:6px;border:1px solid #4b5a6b;background:#222b36;color:var(--ink);font:inherit}
+[hidden]{display:none!important}
+h2{font:600 1.2rem Palatino,Georgia,serif;margin:22px 0 0}#games{list-style:none;padding:0;margin:0}#games li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #4b5a6b}#games span{color:var(--mute);margin-left:8px}#lobbyNote{color:var(--mute);margin:8px 0}
+</style></head>
+<body><main>
+<h1>Chess</h1>
+<section id="menu">
+  <p>Play the computer, or create an online game and send the link to a friend.</p>
+  <div class="row"><button id="vsW">Play White vs computer</button><button id="vsB">Play Black vs computer</button></div>
+  <div class="row"><button id="create">Create private game</button><button id="resume" hidden>Resume last game</button></div>
+  <h2>Public games</h2>
+  <div class="row"><input id="name" maxlength="20" placeholder="Your name" aria-label="Your name"><button id="quick">Quick match</button><button id="pub">Open a public game</button></div>
+  <p id="lobbyNote"></p>
+  <ul id="games"></ul>
+</section>
+<section id="game" hidden>
+  <p id="net"></p>
+  <div id="status" role="status"></div>
+  <div id="board"></div>
+  <div id="promo" hidden></div>
+  <div class="row"><button id="resign">Resign</button><button id="leave">Leave game</button></div>
+  <div id="invite" class="row" hidden><input id="link" readonly aria-label="Invite link"><button id="copy">Copy link</button></div>
+  <p id="moves"></p>
+</section>
+</main>
+<script type="module" src="app/main.js"></script>
+</body></html>

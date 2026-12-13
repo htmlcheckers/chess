@@ -1,0 +1,82 @@
+// Worker + GameRoom Durable Object. The room is a generic, authoritative relay: it holds
+// seats (public keys), the signed step log and retention, and replays every step through
+// the GameDefinition.
+import { chess as def } from '../public/core/chess.js';
+import { issue, verifyToken, verifyStep, allow } from './auth.js';
+export { Lobby } from './lobby.js';
+
+const MAX_LOG = 1000, MAX_MSG = 2048, RETENTION_MS = 24 * 3600 * 1000, ID = /^[a-z0-9]{8,24}$/;
+const hits = new Map();   // best-effort per-isolate limiter for /api/session (use a rate-limit binding in production)
+const limited = ip => {
+  const now = Date.now(); let h = hits.get(ip);
+  if (!h || now > h.r) { h = { n: 0, r: now + 60000 }; hits.set(ip, h); }
+  if (hits.size > 5000) hits.clear();
+  return ++h.n > 20;
+};
+
+export default {
+  async fetch(req, env) {
+    const path = new URL(req.url).pathname;
+    if (path === '/api/session' && req.method === 'POST') {
+      if (limited(req.headers.get('CF-Connecting-IP') || '?')) return new Response('Too many requests', { status: 429 });
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const s = await issue(env, body?.pub);
+      return s ? Response.json(s) : new Response('Bad key', { status: 400 });
+    }
+    if (path === '/api/lobby/ws') return env.LOBBY.get(env.LOBBY.idFromName('main')).fetch(req);
+    const m = path.match(/^\/api\/room\/([a-z0-9]+)\/ws$/);
+    if (!m || !ID.test(m[1])) return new Response('Not found', { status: 404 });
+    return env.GAME_ROOM.get(env.GAME_ROOM.idFromName(m[1])).fetch(req);
+  },
+};
+
+export class GameRoom {
+  constructor(ctx, env) { this.ctx = ctx; this.env = env; }
+  async load() { return (await this.ctx.storage.get('room')) ?? { seats: {}, log: [], sigs: [] }; }
+  async fetch(req) {
+    if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
+    const url = new URL(req.url), p = await verifyToken(this.env, url.searchParams.get('token'));
+    if (!p) return new Response('Unauthorized', { status: 401 });
+    const room = await this.load();
+    let seat = ['w', 'b'].find(s => room.seats[s]?.pid === p.pid) ?? null;
+    if (!seat) {
+      seat = ['w', 'b'].find(s => !room.seats[s]) ?? null;
+      if (seat) { room.seats[seat] = { pid: p.pid, pub: p.pub }; await this.ctx.storage.put('room', room); }
+    }
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ seat, rid: url.pathname.split('/')[3] });
+    server.send(JSON.stringify({ t: 'hello', seat, log: room.log, peers: this.ctx.getWebSockets().length }));
+    this.broadcast({ t: 'peers', n: this.ctx.getWebSockets().length });
+    await this.ctx.storage.setAlarm(Date.now() + RETENTION_MS);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+  broadcast(m) { const s = JSON.stringify(m); for (const w of this.ctx.getWebSockets()) try { w.send(s); } catch {} }
+  async webSocketMessage(ws, raw) {
+    if (typeof raw !== 'string' || raw.length > MAX_MSG || !allow(ws)) return;
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    const { seat, rid } = ws.deserializeAttachment();
+    const room = await this.load();
+    if (m.t === 'sync') return ws.send(JSON.stringify({ t: 'hello', seat, log: room.log, peers: this.ctx.getWebSockets().length }));
+    if (m.t !== 'step' || !seat || !Number.isInteger(m.rev)) return;
+    const err = error => ws.send(JSON.stringify({ t: 'err', error }));
+    if (m.rev < room.log.length) {            // idempotent resend: same step is just re-acked
+      return def.serialize(m.step || {}) === def.serialize(room.log[m.rev])
+        ? ws.send(JSON.stringify({ t: 'step', rev: m.rev, step: room.log[m.rev], by: seat })) : err('conflict');
+    }
+    if (m.rev > room.log.length) return err('ahead');
+    if (room.log.length >= MAX_LOG) return err('log full');
+    let state = def.initial();
+    for (const st of room.log) state = def.apply(state, st);
+    const v = def.validate(state, m.step, seat);
+    if (!v.ok) return err(v.error);
+    const step = m.step.resign ? { resign: seat } : { from: m.step.from, to: m.step.to, ...(m.step.promo && { promo: m.step.promo }) };
+    if (typeof m.sig !== 'string' || !(await verifyStep(room.seats[seat].pub, m.sig, `${rid}:${m.rev}:${def.serialize(step)}`))) return err('bad signature');
+    room.log.push(step); room.sigs.push(m.sig);
+    await this.ctx.storage.put('room', room);
+    await this.ctx.storage.setAlarm(Date.now() + RETENTION_MS);
+    this.broadcast({ t: 'step', rev: m.rev, step, by: seat, sig: m.sig });
+  }
+  webSocketClose() { this.broadcast({ t: 'peers', n: Math.max(0, this.ctx.getWebSockets().length - 1) }); }
+  async alarm() { await this.ctx.storage.deleteAll(); }
+}

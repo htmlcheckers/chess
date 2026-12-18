@@ -7,6 +7,10 @@ export { Lobby } from './lobby.js';
 
 const MAX_LOG = 1000, MAX_MSG = 2048, RETENTION_MS = 24 * 3600 * 1000, ID = /^[a-z0-9]{8,24}$/;
 const hits = new Map();   // best-effort per-isolate limiter for /api/session (use a rate-limit binding in production)
+const sameOrigin = req => {
+  try { return new URL(req.headers.get('Origin')).origin === new URL(req.url).origin; }
+  catch { return false; }
+};
 const limited = ip => {
   const now = Date.now(); let h = hits.get(ip);
   if (!h || now > h.r) { h = { n: 0, r: now + 60000 }; hits.set(ip, h); }
@@ -17,6 +21,10 @@ const limited = ip => {
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
+    if (req.headers.get('Upgrade')?.toLowerCase() === 'websocket' &&
+        (path === '/api/lobby/ws' || /^\/api\/room\/[a-z0-9]+\/ws$/.test(path)) && !sameOrigin(req)) {
+      return new Response('Forbidden origin', { status: 403 });
+    }
     if (path === '/api/session' && req.method === 'POST') {
       if (limited(req.headers.get('CF-Connecting-IP') || '?')) return new Response('Too many requests', { status: 429 });
       let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }

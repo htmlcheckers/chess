@@ -114,6 +114,16 @@ export class GameRoom {
     if (typeof raw !== 'string' || raw.length > MAX_MSG || !allow(ws)) return;
     let m; try { m = JSON.parse(raw); } catch { return; }
     const { seat, rid, spectator } = ws.deserializeAttachment();
+    if (m.t === 'signal') {                 // WebRTC offer/answer/ICE relay between the two seats
+      if (!seat || (m.to !== 'w' && m.to !== 'b') || !m.payload || typeof m.payload !== 'object') return;
+      if (!allow(ws, 30, 10000, 'signal')) return;
+      const out = JSON.stringify({ t: 'signal', from: seat, payload: m.payload });
+      for (const w of this.ctx.getWebSockets()) {
+        if (w === ws || w.deserializeAttachment().seat !== m.to) continue;
+        try { w.send(out); } catch {}
+      }
+      return;
+    }
     if (m.t === 'chat') {
       if (!allow(ws, 5, 10000, 'chat')) return ws.send(JSON.stringify({ t: 'chatErr', error: 'Slow down: 5 messages per 10 seconds.' }));
       const text = typeof m.text === 'string' ? m.text.trim().replace(/\s+/g, ' ') : '';

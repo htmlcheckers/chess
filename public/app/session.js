@@ -81,7 +81,7 @@ export function reconcile(a, b) {
 // Remote seat over the room WebSocket relay (authoritative room replays every step).
 export class RemoteOpponent {
   kind = 'remote'; n = 0;
-  constructor(s, room, id, spectator = false) { Object.assign(this, { s, room, id, spectator }); }
+  constructor(s, room, id, spectator = false) { Object.assign(this, { s, room, id, spectator, rtcOpen: false, pc: null, dc: null }); }
   async connect() {
     let t;
     try { t = await this.id.token(); } catch {
@@ -91,12 +91,12 @@ export class RemoteOpponent {
     const u = new URL(`/api/room/${this.room}/ws?token=${t}${this.spectator ? '&watch=1' : ''}`, location.href);
     u.protocol = u.protocol.replace('http', 'ws');
     const ws = (this.ws = new WebSocket(u));
-    ws.onopen = () => this.s.emit('net', 'online');
+    ws.onopen = () => { this.s.emit('net', 'online'); if (!this.spectator) this.startWebRTC(); };
     ws.onmessage = e => {
       this.incoming = (this.incoming || Promise.resolve()).then(() => this.msg(JSON.parse(e.data))).catch(() => this.badSignature());
     };
     ws.onclose = () => {
-      this.s.emit('net', 'offline');
+      this.closeWebRTC(); this.s.emit('net', 'offline');
       if (!this.dead) this.retry = setTimeout(() => this.connect(), Math.min(30000, 1000 * 2 ** this.n++));
     };
   }
@@ -105,10 +105,14 @@ export class RemoteOpponent {
   sendStep(rev, step) {
     this.q = (this.q || Promise.resolve()).then(async () => {
       const sig = await this.id.sign(`${this.room}:${rev}:${this.s.def.serialize(step)}`);
-      this.send({ t: 'step', rev, step, sig });
+      const m = { t: 'step', rev, step, sig };
+      if (this.rtcOpen && this.dc?.readyState === 'open') this.dc.send(JSON.stringify(m)); else this.send(m);
     });
   }
-  sendChat(text) { this.send({ t: 'chat', text }); }
+  sendChat(text) {
+    const m = { t: 'chat', text };
+    if (this.rtcOpen && this.dc?.readyState === 'open') this.dc.send(JSON.stringify(m)); else this.send(m);
+  }
   onLocalMove(step) { this.sendStep(this.s.log.length - 1, step); }
   onTurnStart() {}
   badSignature() {
@@ -151,11 +155,46 @@ export class RemoteOpponent {
       if (m.rev === s.log.length) s.append(m.step, m.by);
       else if (m.rev > s.log.length) this.send({ t: 'sync' });
       else if (ser(s.log[m.rev]) !== ser(m.step)) s.freeze('The room sent conflicting moves.');
-    } else if (m.t === 'peers') s.emit('peers', m.n);
+    } else if (m.t === 'signal') return this.handleSignal(m);
+    else if (m.t === 'peers') s.emit('peers', m.n);
     else if (m.t === 'peer' && m.seat !== s.seat) this.peerPub = m.pub;
     else if (m.t === 'chat') s.emit('chat', m);
     else if (m.t === 'chatErr') s.emit('chat', { system: true, text: m.error });
     else if (m.t === 'err') s.freeze('The room rejected a move: ' + m.error);
   }
-  dispose() { this.dead = true; clearTimeout(this.retry); this.ws?.close(); }
+  startWebRTC() {
+    if (this.spectator || !this.s.seat || this.pc) return;
+    const peer = (this.s.seat === 'w') ? 'b' : 'w';
+    this.pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    this.pc.onicecandidate = e => { if (e.candidate) this.send({ t: 'signal', to: peer, payload: { candidate: e.candidate } }); };
+    this.pc.ondatachannel = e => this.setupDataChannel(e.channel);
+    if (this.s.seat === 'w') {
+      const dc = this.pc.createDataChannel('chess');
+      this.setupDataChannel(dc);
+      this.pc.createOffer().then(o => this.pc.setLocalDescription(o)).then(() =>
+        this.send({ t: 'signal', to: peer, payload: { sdp: this.pc.localDescription } }));
+    }
+  }
+  setupDataChannel(dc) {
+    this.dc = dc;
+    dc.onopen = () => { this.rtcOpen = true; this.s.emit('net', 'webrtc'); };
+    dc.onclose = () => { this.rtcOpen = false; };
+    dc.onmessage = e => { try { this.msg(JSON.parse(e.data)).catch(() => this.badSignature()); } catch {} };
+  }
+  async handleSignal(m) {
+    if (!this.s.seat) return;
+    if (!this.pc) this.startWebRTC();
+    const { sdp, candidate } = m.payload || {};
+    if (sdp) {
+      await this.pc.setRemoteDescription(sdp);
+      if (sdp.type === 'offer') {
+        const answer = await this.pc.createAnswer();
+        await this.pc.setLocalDescription(answer);
+        this.send({ t: 'signal', to: m.from, payload: { sdp: this.pc.localDescription } });
+      }
+    }
+    if (candidate) await this.pc.addIceCandidate(candidate);
+  }
+  closeWebRTC() { try { this.dc?.close(); } catch {} try { this.pc?.close(); } catch {} this.dc = null; this.pc = null; this.rtcOpen = false; }
+  dispose() { this.dead = true; clearTimeout(this.retry); this.closeWebRTC(); this.ws?.close(); }
 }

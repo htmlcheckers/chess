@@ -27,7 +27,7 @@ and signed steps are built. Rules and auth have unit tests. Nothing has been run
 - [ ] Lobby: send list diffs only, add listing filters, shard the Lobby DO if one instance gets busy.
 - [x] Spectators (read-only sockets).
 - [x] Chat, with length and rate limits.
-- [ ] Optional WebRTC path with WebSocket relay as the fallback.
+- [x] Optional WebRTC path with WebSocket relay as the fallback.
 - [ ] Rejoin flow for a finished game (view result and move list from a link).
 
 ## Computer opponent

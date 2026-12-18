@@ -51,6 +51,7 @@ function resume() {
 function leave() { stopQuick(); lobby.withdraw(); S?.opp?.dispose(); S = null; history.replaceState(null, '', location.pathname); $('#game').hidden = true; $('#menu').hidden = false; $('#resume').hidden = !localStorage.getItem('chess:last'); }
 
 function render() {
+  if (!S) return;
   const st = S.state, out = chess.outcome(st), legal = chess.legalSteps(st);
   const last = S.log.at(-1), flip = (S.seat === 'b') !== boardFlipped;
   const targets = new Set(sel == null ? [] : legal.filter(m => m.from === sel).map(m => m.to));
@@ -60,7 +61,9 @@ function render() {
     const i = flip ? 63 - k : k, b = document.createElement('button');
     b.className = 'sq ' + (((i & 7) + (i >> 3)) % 2 ? 'dk' : 'lt') + (i === sel ? ' sel' : '') + (targets.has(i) ? ' tgt' : '') +
       (last && last.from != null && (i === last.from || i === last.to) ? ' last' : '') + (i === king ? ' chk' : '');
-    b.dataset.i = i; b.setAttribute('aria-label', sqName(i)); b.draggable = true;
+    const p = st.board[i];
+    b.dataset.i = i; b.setAttribute('aria-label', sqName(i));
+    b.draggable = !!(S && !S.frozen && chess.outcome(st) == null && S.seat && st.turn === S.seat && p && p[0] === S.seat);
     if ((k & 7) === 0) { const rank = document.createElement('span'); rank.className = 'coord rank'; rank.textContent = sqName(i)[1]; b.append(rank); }
     if ((k >> 3) === 7) { const file = document.createElement('span'); file.className = 'coord file'; file.textContent = sqName(i)[0]; b.append(file); }
     if (st.board[i]) b.append(pieceEl(st.board[i]));

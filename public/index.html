@@ -2,6 +2,7 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chess</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 :root{--bg:#2a3340;--ink:#eef2f7;--mute:#a9b6c6;--lt:#c9d3df;--dk:#6f87a3;--hi:#e9c46a;--panel:#35414f}
 *{box-sizing:border-box}
@@ -14,7 +15,7 @@ button:hover:not(:disabled){border-color:var(--hi)} button:disabled{opacity:.45;
 .row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 #status{font-size:1.1rem;min-height:1.6em;margin:8px 0} #net{color:var(--mute);margin:0;min-height:1.5em}
 #board{display:grid;grid-template-columns:repeat(8,1fr);width:100%;aspect-ratio:1;border-radius:6px;overflow:hidden}
-.sq{border:0;border-radius:0;padding:0;display:grid;place-items:center;position:relative;aspect-ratio:1}
+.sq{border:0;border-radius:0;padding:0;display:grid;place-items:center;position:relative;aspect-ratio:1;cursor:default;user-select:none}.sq[draggable="true"]{cursor:grab;-moz-user-drag:element}.sq[draggable="true"]:active{cursor:grabbing}
 .lt{background:var(--lt)} .dk{background:var(--dk)}
 .coord{position:absolute;z-index:2;pointer-events:none;font-size:clamp(8px,2vw,12px);font-weight:700;line-height:1}.coord.rank{top:3px;left:4px}.coord.file{right:4px;bottom:3px}.lt .coord{color:#34445a}.dk .coord{color:#f2f4f7}
 .sq.last{box-shadow:inset 0 0 0 100px #e9c46a55} .sq.sel{box-shadow:inset 0 0 0 4px var(--hi)} .sq.chk{box-shadow:inset 0 0 0 100px #d6453d99}

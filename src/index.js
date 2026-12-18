@@ -153,10 +153,14 @@ export class GameRoom {
       return;
     }
     if (m.t === 'chat') {
+      if (!play) return;   // discovery sockets are signalling-only
       if (!allow(ws, 5, 10000, 'chat')) return ws.send(JSON.stringify({ t: 'chatErr', error: 'Slow down: 5 messages per 10 seconds.' }));
       const text = typeof m.text === 'string' ? m.text.trim().replace(/\s+/g, ' ') : '';
       if (!text || text.length > MAX_CHAT) return ws.send(JSON.stringify({ t: 'chatErr', error: `Messages must be 1-${MAX_CHAT} characters.` }));
-      return this.broadcast({ t: 'chat', by: seat || (spectator ? 'spectator' : null), text, at: Date.now() });
+      const mout = { t: 'chat', by: seat || (spectator ? 'spectator' : null), text, at: Date.now() };
+      const s = JSON.stringify(mout);
+      for (const w of this.ctx.getWebSockets()) if (w.deserializeAttachment().play) try { w.send(s); } catch {}
+      return;
     }
     const room = await this.load();
     if (m.t === 'sync') {

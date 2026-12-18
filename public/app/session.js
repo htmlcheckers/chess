@@ -106,7 +106,7 @@ export class RemoteOpponent {
     const u = new URL(`/api/room/${this.room}/ws?token=${t}&discover=1${this.spectator ? '&watch=1' : ''}`, location.href);
     u.protocol = u.protocol.replace('http', 'ws');
     const ws = (this.discoveryWs = new WebSocket(u));
-    ws.onopen = () => { this.s.emit('net', this.rtcOpen ? 'webrtc' : 'online'); };
+    ws.onopen = () => { this.s.emit('net', this.rtcOpen ? 'webrtc' : 'online'); if (!this.rtcOpen) setTimeout(() => this.startWebRTC(), 250); };
     ws.onmessage = e => {
       this.incoming = this.incoming.then(() => this.msg(JSON.parse(e.data)).catch(() => this.badSignature()));
     };
@@ -196,6 +196,7 @@ export class RemoteOpponent {
         this.dead = true; s.freeze('You can join only one online game at a time.'); this.discoveryWs?.close(); return;
       }
       this.n = 0; s.seat = m.seat; this.peerPub = m.peer || null; s.emit('peers', m.peers);
+      if (!this.rtcOpen && (this.spectator || (m.peers || 0) >= 2)) this.startWebRTC();
       if (Array.isArray(m.log) && Array.isArray(m.sigs)) {
         if (!(await this.verifyHistory(m.log, m.sigs))) return this.badSignature();
         const { action, k } = reconcile(s.log.map(ser), m.log.map(ser));
@@ -210,7 +211,7 @@ export class RemoteOpponent {
       else if (m.rev > s.log.length) this.sendDiscovery({ t: 'sync' });
       else if (ser(s.log[m.rev]) !== ser(m.step)) s.freeze('The room sent conflicting moves.');
     } else if (m.t === 'signal') return this.handleSignal(m);
-    else if (m.t === 'peers') s.emit('peers', m.n);
+    else if (m.t === 'peers') { s.emit('peers', m.n); if (!this.rtcOpen && (this.spectator || (m.n || 0) >= 2)) this.startWebRTC(); }
     else if (m.t === 'peer' && m.seat !== s.seat) this.peerPub = m.pub;
     else if (m.t === 'chat') s.emit('chat', m);
     else if (m.t === 'chatErr') s.emit('chat', { system: true, text: m.error });

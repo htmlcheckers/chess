@@ -10,7 +10,7 @@ export const PIECE_NAMES = { K: 'King', Q: 'Queen', R: 'Rook', B: 'Bishop', N: '
 export function pieceEl(code) {
   const a = PIECE_ASSETS[code], name = `${code[0] === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[code[1]]}`;
   const el = document.createElement(a.src ? 'img' : 'span');
-  el.className = 'chip'; el.title = name; el.setAttribute('aria-label', name);
+  el.className = 'chip'; el.title = name; el.setAttribute('aria-label', name); el.draggable = false;
   if (a.src) { el.src = a.src; el.alt = name; } else el.style.background = a.color;
   return el;
 }

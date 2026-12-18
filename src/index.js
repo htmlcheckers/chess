@@ -6,16 +6,9 @@ import { issue, verifyToken, verifyStep, allow } from './auth.js';
 export { Lobby } from './lobby.js';
 
 const MAX_LOG = 1000, MAX_MSG = 2048, RETENTION_MS = 24 * 3600 * 1000, ID = /^[a-z0-9]{8,24}$/;
-const hits = new Map();   // best-effort per-isolate limiter for /api/session (use a rate-limit binding in production)
 const sameOrigin = req => {
   try { return new URL(req.headers.get('Origin')).origin === new URL(req.url).origin; }
   catch { return false; }
-};
-const limited = ip => {
-  const now = Date.now(); let h = hits.get(ip);
-  if (!h || now > h.r) { h = { n: 0, r: now + 60000 }; hits.set(ip, h); }
-  if (hits.size > 5000) hits.clear();
-  return ++h.n > 20;
 };
 
 export default {
@@ -26,7 +19,8 @@ export default {
       return new Response('Forbidden origin', { status: 403 });
     }
     if (path === '/api/session' && req.method === 'POST') {
-      if (limited(req.headers.get('CF-Connecting-IP') || '?')) return new Response('Too many requests', { status: 429 });
+      const { success } = await env.SESSION_LIMITER.limit({ key: req.headers.get('CF-Connecting-IP') || '?' });
+      if (!success) return new Response('Too many requests', { status: 429 });
       let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
       const s = await issue(env, body?.pub);
       return s ? Response.json(s) : new Response('Bad key', { status: 400 });

@@ -7,11 +7,11 @@ import { identity } from './identity.js';
 const $ = s => document.querySelector(s);
 const rnd = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => (b % 36).toString(36)).join('');
 const name = c => (c === 'w' ? 'White' : 'Black');
-let S = null, sel = null, peers = 0, net = '', quickRoom = null, quickTimer = null;
+let S = null, sel = null, peers = 0, net = '', quickRoom = null, quickTimer = null, boardFlipped = false;
 const lobby = new LobbyClient(identity);
 
 function open(session) {
-  S?.opp?.dispose(); S = session; sel = null; peers = 0; net = '';
+  S?.opp?.dispose(); S = session; sel = null; peers = 0; net = ''; boardFlipped = false;
   S.on('change', render); S.on('freeze', render);
   S.on('net', v => { net = v; render(); }); S.on('peers', n => { peers = n; if (n >= 2) { stopQuick(); lobby.withdraw(); } render(); });
   localStorage.setItem('chess:last', JSON.stringify({ id: S.id, mode: S.mode }));
@@ -38,7 +38,7 @@ function leave() { stopQuick(); lobby.withdraw(); S?.opp?.dispose(); S = null; h
 
 function render() {
   const st = S.state, out = chess.outcome(st), legal = chess.legalSteps(st);
-  const last = S.log.at(-1), flip = S.seat === 'b';
+  const last = S.log.at(-1), flip = (S.seat === 'b') !== boardFlipped;
   const targets = new Set(sel == null ? [] : legal.filter(m => m.from === sel).map(m => m.to));
   const king = chess.inCheck(st) ? st.board.indexOf(st.turn + 'K') : -1;
   const board = $('#board'); board.replaceChildren();
@@ -47,6 +47,8 @@ function render() {
     b.className = 'sq ' + (((i & 7) + (i >> 3)) % 2 ? 'dk' : 'lt') + (i === sel ? ' sel' : '') + (targets.has(i) ? ' tgt' : '') +
       (last && last.from != null && (i === last.from || i === last.to) ? ' last' : '') + (i === king ? ' chk' : '');
     b.dataset.i = i; b.setAttribute('aria-label', sqName(i));
+    if ((k & 7) === 0) { const rank = document.createElement('span'); rank.className = 'coord rank'; rank.textContent = sqName(i)[1]; b.append(rank); }
+    if ((k >> 3) === 7) { const file = document.createElement('span'); file.className = 'coord file'; file.textContent = sqName(i)[0]; b.append(file); }
     if (st.board[i]) b.append(pieceEl(st.board[i]));
     board.append(b);
   }
@@ -112,6 +114,7 @@ $('#resume').onclick = resume; $('#leave').onclick = leave;
 $('#resign').onclick = () => S.play({ resign: S.seat }); 
 $('#offerDraw').onclick = () => S.toggleDrawOffer();
 $('#acceptDraw').onclick = () => S.play({ acceptDraw: true });
+$('#flipBoard').onclick = () => { boardFlipped = !boardFlipped; render(); };
 $('#copy').onclick = () => navigator.clipboard?.writeText($('#link').value);
 $('#resume').hidden = !localStorage.getItem('chess:last');
 const myName = () => $('#name').value.trim() || 'Guest';

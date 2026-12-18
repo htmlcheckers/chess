@@ -35,7 +35,7 @@ and signed steps are built. Rules and auth have unit tests. Nothing has been run
 
 ## UI
 - [x] Captured pieces display and material count.
-- [ ] Board coordinates (a-h, 1-8) and a flip-board button.
+- [x] Board coordinates (a-h, 1-8) and a flip-board button.
 - [ ] Sounds, move animation, drag and drop.
 - [ ] Rematch button after a game ends.
 - [ ] Accessibility pass: keyboard move entry, screen-reader announcements for moves.

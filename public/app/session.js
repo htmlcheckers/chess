@@ -9,7 +9,7 @@ export const store = {
 
 export class GameSession {
   constructor({ id, seat = null, mode, def = chess }) {
-    Object.assign(this, { id, seat, mode, def, log: [], frozen: null, opp: null, ls: {} });
+    Object.assign(this, { id, seat, mode, def, log: [], frozen: null, opp: null, ls: {}, offerNext: false });
     this.state = def.initial();
   }
   on(e, f) { (this.ls[e] ??= []).push(f); }
@@ -33,10 +33,17 @@ export class GameSession {
   // Local human intent: checkpoint first, then hand to the opponent port.
   play(step) {
     if (this.frozen || !this.seat) return;
-    if (!step.resign && this.state.turn !== this.seat) return;
-    if (!this.append(step, this.seat).ok) return;
-    this.opp?.onLocalMove(step);
+    if (!step.resign && !step.acceptDraw && this.state.turn !== this.seat) return;
+    if (step.acceptDraw && this.state.drawOffer !== (this.seat === 'w' ? 'b' : 'w')) return;
+    const action = this.offerNext && !step.resign && !step.acceptDraw ? { ...step, offer: true } : step;
+    if (!this.append(action, this.seat).ok) return;
+    this.offerNext = false;
+    this.opp?.onLocalMove(action);
     this.opp?.onTurnStart(this);
+  }
+  toggleDrawOffer() {
+    if (!this.seat || this.state.turn !== this.seat || this.state.drawOffer || this.def.outcome(this.state)) return;
+    this.offerNext = !this.offerNext; this.emit('change');
   }
 }
 

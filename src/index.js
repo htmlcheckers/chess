@@ -127,7 +127,9 @@ export class GameRoom {
     for (const st of room.log) state = def.apply(state, st);
     const v = def.validate(state, m.step, seat);
     if (!v.ok) return err(v.error);
-    const step = m.step.resign ? { resign: seat } : { from: m.step.from, to: m.step.to, ...(m.step.promo && { promo: m.step.promo }) };
+    const step = m.step.resign ? { resign: seat } : m.step.acceptDraw ? { acceptDraw: true } : {
+      from: m.step.from, to: m.step.to, ...(m.step.promo && { promo: m.step.promo }), ...(m.step.offer === true && { offer: true }),
+    };
     if (typeof m.sig !== 'string' || !(await verifyStep(room.seats[seat].pub, m.sig, `${rid}:${m.rev}:${def.serialize(step)}`))) return err('bad signature');
     room.log.push(step); room.sigs.push(m.sig);
     await this.ctx.storage.put('room', room);

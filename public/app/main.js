@@ -56,10 +56,16 @@ function render() {
   else if (S.mode === 'online' && net === 'online' && !S.seat) txt = 'This room is full.';
   else if (S.mode === 'online' && peers < 2) txt = 'Waiting for your opponent. Share the link below.';
   else txt = `${name(st.turn)} to move${king >= 0 ? ', in check' : ''}${S.seat && st.turn === S.seat ? ' (you)' : ''}`;
+  if (!out && st.drawOffer && st.drawOffer !== S.seat) txt += ` — ${name(st.drawOffer)} offered a draw.`;
+  else if (!out && S.offerNext) txt += ' — Draw offer will accompany your next move.';
   $('#status').textContent = txt;
   $('#net').textContent = S.mode === 'online' ? (net === 'online' ? 'Connected' : 'Reconnecting…') : '';
   $('#invite').hidden = S.mode !== 'online'; if (S.mode === 'online') $('#link').value = location.href;
   $('#resign').disabled = !!(out || S.frozen || !S.seat);
+  $('#offerDraw').hidden = S.mode !== 'online';
+  $('#offerDraw').disabled = !!(out || S.frozen || !S.seat || S.state.turn !== S.seat || st.drawOffer);
+  $('#offerDraw').textContent = S.offerNext ? 'Cancel draw offer' : 'Offer draw';
+  $('#acceptDraw').hidden = S.mode !== 'online' || !S.seat || !st.drawOffer || st.drawOffer === S.seat || !!out;
   $('#moves').textContent = S.log.map((x, j) => (j % 2 ? '' : `${j / 2 + 1}. `) + (x.resign ? 'resigns' : sqName(x.from) + sqName(x.to) + (x.promo || ''))).join(' ');
   $('#promo').hidden = true;
 }
@@ -84,6 +90,8 @@ $('#vsW').onclick = () => playComputer('w'); $('#vsB').onclick = () => playCompu
 $('#create').onclick = () => playOnline(rnd(12));
 $('#resume').onclick = resume; $('#leave').onclick = leave;
 $('#resign').onclick = () => S.play({ resign: S.seat }); 
+$('#offerDraw').onclick = () => S.toggleDrawOffer();
+$('#acceptDraw').onclick = () => S.play({ acceptDraw: true });
 $('#copy').onclick = () => navigator.clipboard?.writeText($('#link').value);
 $('#resume').hidden = !localStorage.getItem('chess:last');
 const myName = () => $('#name').value.trim() || 'Guest';

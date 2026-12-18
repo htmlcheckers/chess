@@ -29,7 +29,7 @@ export function initial(cfg = {}) {
   const s = {
     board: fromFen(pl), turn: t, castle: c === '-' ? '' : c,
     ep: ep === '-' ? -1 : 'abcdefgh'.indexOf(ep[0]) + (8 - +ep[1]) * 8,
-    half: 0, rev: 0, over: null,
+    half: 0, rev: 0, over: null, drawOffer: null,
   };
   s.positions = { [positionKey(s)]: 1 };
   return s;
@@ -130,20 +130,24 @@ export const chess = {
   validate(s, step, actor) {
     if (!step || typeof step !== 'object') return { ok: false, error: 'bad step' };
     if (outcome(s)) return { ok: false, error: 'game over' };
+    if (step.acceptDraw === true) return s.drawOffer && actor === other(s.drawOffer) && actor === s.turn
+      ? { ok: true } : { ok: false, error: 'no draw offer to accept' };
     if (step.resign) return step.resign === actor ? { ok: true } : { ok: false, error: 'wrong seat' };
+    if (step.offer !== undefined && step.offer !== true) return { ok: false, error: 'bad draw offer' };
     if (actor !== s.turn) return { ok: false, error: 'not your turn' };
     const ok = legalMoves(s).some(m => m.from === step.from && m.to === step.to && m.promo === step.promo);
     return ok ? { ok } : { ok: false, error: 'illegal move' };
   },
   apply(s, step) {
+    if (step.acceptDraw) return { ...s, rev: s.rev + 1, over: { winner: null, reason: 'draw agreement' }, drawOffer: null };
     if (step.resign) return { ...s, rev: s.rev + 1, over: { winner: other(step.resign), reason: 'resignation' } };
     const m = legalMoves(s).find(m => m.from === step.from && m.to === step.to && m.promo === step.promo);
     if (!m) throw new Error('illegal step');
-    const next = { ...make(s, m), rev: s.rev + 1 };
+    const next = { ...make(s, m), rev: s.rev + 1, drawOffer: step.offer ? s.turn : null };
     const key = positionKey(next);
     next.positions = { ...s.positions, [key]: (s.positions?.[key] || 0) + 1 };
     return next;
   },
-  serialize: st => (st.resign ? `resign-${st.resign}` : `${st.from}-${st.to}${st.promo || ''}`),
+  serialize: st => (st.resign ? `resign-${st.resign}` : st.acceptDraw ? 'draw-accepted' : `${st.from}-${st.to}${st.promo || ''}${st.offer ? '-draw-offer' : ''}`),
   digest: positionKey,
 };

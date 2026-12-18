@@ -22,4 +22,12 @@ const uncapturableEpMatches = chess.digest(initial({ fen: '4k3/8/8/8/8/8/8/4K3 b
   chess.digest(initial({ fen: '4k3/8/8/8/8/8/8/4K3 b - -' }));
 console.log(epDiffers && uncapturableEpMatches ? 'ok  ' : 'FAIL', 'en passant repetition key');
 if (!epDiffers || !uncapturableEpMatches) bad++;
+let offered = chess.apply(initial(), { from: 52, to: 36, offer: true });
+const offerValid = offered.drawOffer === 'w' && chess.validate(offered, { acceptDraw: true }, 'b').ok;
+offered = chess.apply(offered, { from: 12, to: 28 });
+const declined = offered.drawOffer === null && !chess.outcome(offered);
+const accepted = chess.apply(chess.apply(initial(), { from: 52, to: 36, offer: true }), { acceptDraw: true });
+const drawAgreed = chess.outcome(accepted)?.reason === 'draw agreement';
+console.log(offerValid && declined && drawAgreed ? 'ok  ' : 'FAIL', 'draw offer and acceptance');
+if (!offerValid || !declined || !drawAgreed) bad++;
 process.exit(bad ? 1 : 0);

@@ -10,6 +10,20 @@ const sameOrigin = req => {
   try { return new URL(req.headers.get('Origin')).origin === new URL(req.url).origin; }
   catch { return false; }
 };
+async function validTurnstile(req, env, token) {
+  const { TURNSTILE_SITE_KEY: sitekey, TURNSTILE_SECRET_KEY: secret } = env;
+  if (!sitekey && !secret) return true;
+  if (!sitekey || !secret || typeof token !== 'string' || token.length > 2048) return false;
+  try {
+    const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secret, response: token, remoteip: req.headers.get('CF-Connecting-IP') || undefined }),
+    });
+    if (!response.ok) return false;
+    const result = await response.json();
+    return result.success === true && result.action === 'session' && result.hostname === new URL(req.url).hostname;
+  } catch { return false; }
+}
 
 export default {
   async fetch(req, env) {
@@ -18,10 +32,14 @@ export default {
         (path === '/api/lobby/ws' || /^\/api\/room\/[a-z0-9]+\/ws$/.test(path)) && !sameOrigin(req)) {
       return new Response('Forbidden origin', { status: 403 });
     }
+    if (path === '/api/config' && req.method === 'GET') {
+      return Response.json({ turnstileSiteKey: env.TURNSTILE_SITE_KEY || null }, { headers: { 'Cache-Control': 'no-store' } });
+    }
     if (path === '/api/session' && req.method === 'POST') {
       const { success } = await env.SESSION_LIMITER.limit({ key: req.headers.get('CF-Connecting-IP') || '?' });
       if (!success) return new Response('Too many requests', { status: 429 });
       let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      if (!(await validTurnstile(req, env, body?.turnstile))) return new Response('Challenge failed', { status: 403 });
       const s = await issue(env, body?.pub);
       return s ? Response.json(s) : new Response('Bad key', { status: 400 });
     }

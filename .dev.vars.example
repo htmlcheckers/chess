@@ -1,1 +1,3 @@
 SESSION_SECRET=local-dev-secret-change-me
+TURNSTILE_SITE_KEY=
+TURNSTILE_SECRET_KEY=

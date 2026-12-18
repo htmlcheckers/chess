@@ -34,7 +34,7 @@ and signed steps are built. Rules and auth have unit tests. Nothing has been run
 - [ ] Difficulty levels (deeper search, e.g. minimax with alpha-beta, run in a Web Worker).
 
 ## UI
-- [ ] Captured pieces display and material count.
+- [x] Captured pieces display and material count.
 - [ ] Board coordinates (a-h, 1-8) and a flip-board button.
 - [ ] Sounds, move animation, drag and drop.
 - [ ] Rematch button after a game ends.

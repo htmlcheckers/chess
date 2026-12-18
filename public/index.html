@@ -21,6 +21,7 @@ button:hover:not(:disabled){border-color:var(--hi)} button:disabled{opacity:.45;
 .chip{width:66%;aspect-ratio:1;border-radius:4px;box-shadow:0 1px 3px #0006;display:block} img.chip{width:88%;border-radius:0;box-shadow:none;object-fit:contain}
 #promo{display:flex;gap:8px;margin:10px 0} .pp{width:56px;height:56px;display:grid;place-items:center;padding:0} .pp .chip{width:70%}
 #moves{color:var(--mute);margin:12px 0;max-width:70ch}
+#captures{display:grid;gap:4px;margin:12px 0;color:var(--mute)}.capture-side{display:flex;align-items:center;gap:8px;min-height:28px}.taken{display:flex;align-items:center;gap:2px;flex:1}.taken .chip{width:24px;height:24px;aspect-ratio:1;object-fit:contain;box-shadow:none}.material{color:var(--ink);font-weight:600}
 #name,#link{flex:1;min-width:0;padding:10px;border-radius:6px;border:1px solid #4b5a6b;background:#222b36;color:var(--ink);font:inherit}
 [hidden]{display:none!important}
 h2{font:600 1.2rem Palatino,Georgia,serif;margin:22px 0 0}#games{list-style:none;padding:0;margin:0}#games li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #4b5a6b}#games span{color:var(--mute);margin-left:8px}#lobbyNote{color:var(--mute);margin:8px 0}
@@ -40,6 +41,11 @@ h2{font:600 1.2rem Palatino,Georgia,serif;margin:22px 0 0}#games{list-style:none
   <p id="net"></p>
   <div id="status" role="status"></div>
   <div id="board"></div>
+  <div id="captures" aria-label="Captured pieces and material count">
+    <div class="capture-side"><span>White captured</span><span id="capturedWhite" class="taken"></span></div>
+    <div class="capture-side"><span>Black captured</span><span id="capturedBlack" class="taken"></span></div>
+    <div id="material" class="material"></div>
+  </div>
   <div id="promo" hidden></div>
   <div class="row"><button id="offerDraw" hidden>Offer draw</button><button id="acceptDraw" hidden>Accept draw</button><button id="resign">Resign</button><button id="leave">Leave game</button></div>
   <div id="invite" class="row" hidden><input id="link" readonly aria-label="Invite link"><button id="copy">Copy link</button></div>

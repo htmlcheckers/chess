@@ -72,6 +72,21 @@ function render() {
     moveState = chess.apply(moveState, step);
     return text;
   }).join(' ');
+  const taken = { w: [], b: [] }, material = { w: 0, b: 0 }, value = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 0 };
+  moveState = chess.initial();
+  for (const step of S.log) {
+    if (Number.isInteger(step.from) && Number.isInteger(step.to)) {
+      const piece = moveState.board[step.from];
+      const victim = moveState.board[step.to] || (piece?.[1] === 'P' && (step.from & 7) !== (step.to & 7)
+        ? moveState.board[step.to + (moveState.turn === 'w' ? 8 : -8)] : null);
+      if (victim) { taken[moveState.turn].push(victim); material[moveState.turn] += value[victim[1]]; }
+    }
+    moveState = chess.apply(moveState, step);
+  }
+  $('#capturedWhite').replaceChildren(...taken.w.map(pieceEl));
+  $('#capturedBlack').replaceChildren(...taken.b.map(pieceEl));
+  const edge = material.w - material.b;
+  $('#material').textContent = edge ? `${name(edge > 0 ? 'w' : 'b')} +${Math.abs(edge)}` : 'Material even';
   $('#promo').hidden = true;
 }
 

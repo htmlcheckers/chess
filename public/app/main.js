@@ -7,7 +7,7 @@ import { identity } from './identity.js';
 const $ = s => document.querySelector(s);
 const rnd = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => (b % 36).toString(36)).join('');
 const name = c => (c === 'w' ? 'White' : 'Black');
-let S = null, sel = null, peers = 0, net = '', quickRoom = null, quickTimer = null, boardFlipped = false;
+let S = null, sel = null, peers = 0, net = '', quickRoom = null, quickTimer = null, boardFlipped = false, dragFrom = null;
 const lobby = new LobbyClient(identity);
 
 function open(session) {
@@ -60,7 +60,7 @@ function render() {
     const i = flip ? 63 - k : k, b = document.createElement('button');
     b.className = 'sq ' + (((i & 7) + (i >> 3)) % 2 ? 'dk' : 'lt') + (i === sel ? ' sel' : '') + (targets.has(i) ? ' tgt' : '') +
       (last && last.from != null && (i === last.from || i === last.to) ? ' last' : '') + (i === king ? ' chk' : '');
-    b.dataset.i = i; b.setAttribute('aria-label', sqName(i));
+    b.dataset.i = i; b.setAttribute('aria-label', sqName(i)); b.draggable = true;
     if ((k & 7) === 0) { const rank = document.createElement('span'); rank.className = 'coord rank'; rank.textContent = sqName(i)[1]; b.append(rank); }
     if ((k >> 3) === 7) { const file = document.createElement('span'); file.className = 'coord file'; file.textContent = sqName(i)[0]; b.append(file); }
     if (st.board[i]) b.append(pieceEl(st.board[i]));
@@ -132,6 +132,21 @@ function tap(i) {
 }
 
 $('#board').onclick = e => { const b = e.target.closest('.sq'); if (b) tap(+b.dataset.i); };
+$('#board').addEventListener('dragstart', e => {
+  const b = e.target.closest('.sq'); if (!b || !S) return;
+  const i = +b.dataset.i, p = S.state.board[i];
+  if (S.frozen || chess.outcome(S.state) || !S.seat || S.state.turn !== S.seat || !p || p[0] !== S.seat) return;
+  dragFrom = sel = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); render();
+});
+$('#board').addEventListener('dragover', e => { const b = e.target.closest('.sq'); if (b) e.preventDefault(); });
+$('#board').addEventListener('drop', e => {
+  const b = e.target.closest('.sq'); if (!b || dragFrom == null) return;
+  e.preventDefault();
+  const to = +b.dataset.i;
+  if (to !== dragFrom) { sel = dragFrom; tap(to); }
+  dragFrom = null;
+});
+$('#board').addEventListener('dragend', () => { dragFrom = null; });
 $('#vsW').onclick = () => playComputer('w'); $('#vsB').onclick = () => playComputer('b');
 $('#create').onclick = () => playOnline(rnd(12));
 $('#resume').onclick = resume; $('#leave').onclick = leave;

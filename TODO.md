@@ -11,7 +11,7 @@ and signed steps are built. Rules and auth have unit tests. Nothing has been run
 ## Rules
 - [x] Threefold repetition draw (needs position history in the state or log replay).
 - [x] Draw offers and acceptance.
-- [ ] Standard algebraic notation (SAN) in the move list instead of coordinates.
+- [x] Standard algebraic notation (SAN) in the move list instead of coordinates.
 - [ ] Time controls (clocks), with server-side timeout handling in the room.
 
 ## Security and abuse

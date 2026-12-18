@@ -30,4 +30,15 @@ const accepted = chess.apply(chess.apply(initial(), { from: 52, to: 36, offer: t
 const drawAgreed = chess.outcome(accepted)?.reason === 'draw agreement';
 console.log(offerValid && declined && drawAgreed ? 'ok  ' : 'FAIL', 'draw offer and acceptance');
 if (!offerValid || !declined || !drawAgreed) bad++;
+let sanState = initial();
+const sanMoves = [[53,45],[12,28],[54,38],[3,39]].map(([from, to]) => {
+  const step = { from, to }, text = chess.san(sanState, step);
+  sanState = chess.apply(sanState, step); return text;
+});
+const sanOk = sanMoves.join(' ') === 'f3 e5 g4 Qh4#';
+const disambiguationState = initial({ fen: '4k3/8/8/8/1N3N2/8/8/4K3 w - -' });
+const disambiguationOk = chess.san(disambiguationState, { from: 33, to: 27 }) === 'Nbd5' &&
+  chess.san(disambiguationState, { from: 37, to: 27 }) === 'Nfd5';
+console.log(sanOk && disambiguationOk ? 'ok  ' : 'FAIL', 'algebraic notation', sanMoves, disambiguationOk);
+if (!sanOk || !disambiguationOk) bad++;
 process.exit(bad ? 1 : 0);

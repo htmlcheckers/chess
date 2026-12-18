@@ -66,7 +66,12 @@ function render() {
   $('#offerDraw').disabled = !!(out || S.frozen || !S.seat || S.state.turn !== S.seat || st.drawOffer);
   $('#offerDraw').textContent = S.offerNext ? 'Cancel draw offer' : 'Offer draw';
   $('#acceptDraw').hidden = S.mode !== 'online' || !S.seat || !st.drawOffer || st.drawOffer === S.seat || !!out;
-  $('#moves').textContent = S.log.map((x, j) => (j % 2 ? '' : `${j / 2 + 1}. `) + (x.resign ? 'resigns' : sqName(x.from) + sqName(x.to) + (x.promo || ''))).join(' ');
+  let moveState = chess.initial();
+  $('#moves').textContent = S.log.map((step, j) => {
+    const text = (j % 2 ? '' : `${j / 2 + 1}. `) + chess.san(moveState, step);
+    moveState = chess.apply(moveState, step);
+    return text;
+  }).join(' ');
   $('#promo').hidden = true;
 }
 

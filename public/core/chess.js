@@ -124,9 +124,39 @@ export function outcome(s) {
   return null;
 }
 
+export function san(s, step) {
+  if (step.resign) return 'resigns';
+  if (step.acceptDraw) return '½–½';
+  const moves = legalMoves(s), move = moves.find(m => m.from === step.from && m.to === step.to && m.promo === step.promo);
+  if (!move) return chess.serialize(step);
+  const piece = s.board[move.from], type = piece[1], capture = !!s.board[move.to] || (type === 'P' && (move.from & 7) !== (move.to & 7));
+  let text;
+  if (move.castle === 'K') text = 'O-O';
+  else if (move.castle === 'Q') text = 'O-O-O';
+  else {
+    text = type === 'P' ? (capture ? 'abcdefgh'[move.from & 7] : '') : type;
+    if (type !== 'P') {
+      const rivals = moves.filter(m => m.to === move.to && m.from !== move.from && s.board[m.from] === piece);
+      if (rivals.length) {
+        const sameFile = rivals.some(m => (m.from & 7) === (move.from & 7));
+        const sameRank = rivals.some(m => (m.from >> 3) === (move.from >> 3));
+        text += !sameFile ? 'abcdefgh'[move.from & 7] : !sameRank ? String(8 - (move.from >> 3)) : sqName(move.from);
+      }
+    }
+    text += capture ? 'x' : '';
+    text += sqName(move.to);
+    if (move.promo) text += '=' + move.promo;
+  }
+  const next = chess.apply(s, step), result = outcome(next);
+  if (result?.reason === 'checkmate') text += '#';
+  else if (inCheck(next)) text += '+';
+  if (step.offer) text += '=';
+  return text;
+}
+
 export const chess = {
   id: 'chess', mode: 'turn-based', players: { min: 2, max: 2 },
-  initial, outcome, legalSteps, inCheck,
+  initial, outcome, legalSteps, inCheck, san,
   validate(s, step, actor) {
     if (!step || typeof step !== 'object') return { ok: false, error: 'bad step' };
     if (outcome(s)) return { ok: false, error: 'game over' };

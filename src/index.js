@@ -5,7 +5,7 @@ import { chess as def } from '../public/core/chess.js';
 import { issue, verifyToken, verifyStep, allow } from './auth.js';
 export { Lobby } from './lobby.js';
 
-const MAX_LOG = 1000, MAX_MSG = 2048, RETENTION_MS = 24 * 3600 * 1000, ID = /^[a-z0-9]{8,24}$/;
+const MAX_LOG = 1000, MAX_MSG = 2048, MAX_CHAT = 200, RETENTION_MS = 24 * 3600 * 1000, ID = /^[a-z0-9]{8,24}$/;
 const sameOrigin = req => {
   try { return new URL(req.headers.get('Origin')).origin === new URL(req.url).origin; }
   catch { return false; }
@@ -113,7 +113,13 @@ export class GameRoom {
   async webSocketMessage(ws, raw) {
     if (typeof raw !== 'string' || raw.length > MAX_MSG || !allow(ws)) return;
     let m; try { m = JSON.parse(raw); } catch { return; }
-    const { seat, rid } = ws.deserializeAttachment();
+    const { seat, rid, spectator } = ws.deserializeAttachment();
+    if (m.t === 'chat') {
+      if (!allow(ws, 5, 10000, 'chat')) return ws.send(JSON.stringify({ t: 'chatErr', error: 'Slow down: 5 messages per 10 seconds.' }));
+      const text = typeof m.text === 'string' ? m.text.trim().replace(/\s+/g, ' ') : '';
+      if (!text || text.length > MAX_CHAT) return ws.send(JSON.stringify({ t: 'chatErr', error: `Messages must be 1-${MAX_CHAT} characters.` }));
+      return this.broadcast({ t: 'chat', by: seat || (spectator ? 'spectator' : null), text, at: Date.now() });
+    }
     const room = await this.load();
     if (m.t === 'sync') {
       const peer = seat ? room.seats[seat === 'w' ? 'b' : 'w']?.pub ?? null : null;

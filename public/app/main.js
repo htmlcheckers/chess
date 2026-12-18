@@ -14,8 +14,20 @@ function open(session) {
   S?.opp?.dispose(); S = session; sel = null; peers = 0; net = ''; boardFlipped = false;
   S.on('change', render); S.on('freeze', render);
   S.on('net', v => { net = v; render(); }); S.on('peers', n => { peers = n; if (n >= 2 && !S.spectator) { stopQuick(); lobby.withdraw(); } render(); });
+  S.on('chat', addChat); $('#chatLog').replaceChildren();
   localStorage.setItem('chess:last', JSON.stringify({ id: S.id, mode: S.mode, watch: !!S.spectator }));
   $('#menu').hidden = true; $('#game').hidden = false; render();
+}
+function addChat(m) {
+  const li = document.createElement('li'), log = $('#chatLog');
+  if (m.system) { li.className = 'system'; li.textContent = m.text; }
+  else {
+    const who = m.by === 'w' ? 'White' : m.by === 'b' ? 'Black' : 'Spectator';
+    li.className = m.by || 'system';
+    const label = document.createElement('strong'); label.textContent = who + ': ';
+    li.append(label, document.createTextNode(m.text));
+  }
+  log.append(li); log.scrollTop = log.scrollHeight;
 }
 function playComputer(side) {
   const s = new GameSession({ id: 'cpu' + rnd(8), seat: side, mode: 'computer' });
@@ -66,6 +78,7 @@ function render() {
   $('#status').textContent = txt;
   $('#net').textContent = S.mode === 'online' ? (net === 'online' ? 'Connected' : 'Reconnecting…') : '';
   $('#invite').hidden = S.mode !== 'online';
+  $('#chat').hidden = S.mode !== 'online';
   if (S.mode === 'online') {
     const invite = new URL(location.href), watch = new URL(location.href);
     invite.hash = `join=${S.id}`; watch.hash = `join=${S.id}&watch=1`;
@@ -126,6 +139,12 @@ $('#acceptDraw').onclick = () => S.play({ acceptDraw: true });
 $('#flipBoard').onclick = () => { boardFlipped = !boardFlipped; render(); };
 $('#copy').onclick = () => navigator.clipboard?.writeText($('#link').value);
 $('#copyWatch').onclick = () => navigator.clipboard?.writeText($('#watchLink').value);
+$('#chatForm').onsubmit = e => {
+  e.preventDefault();
+  const text = $('#chatInput').value.trim();
+  if (!text || !S || S.mode !== 'online') return;
+  S.opp?.sendChat(text); $('#chatInput').value = '';
+};
 $('#resume').hidden = !localStorage.getItem('chess:last');
 const myName = () => $('#name').value.trim() || 'Guest';
 $('#name').value = localStorage.getItem('chess:name') || '';

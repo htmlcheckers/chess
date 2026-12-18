@@ -35,8 +35,12 @@ export async function verifyStep(pub, sig, msg) {
 }
 // Per-socket token bucket: `limit` messages per `ms`.
 const buckets = new WeakMap();
-export function allow(ws, limit = 30, ms = 10000) {
-  const now = Date.now(); let b = buckets.get(ws);
-  if (!b || now > b.r) { b = { n: 0, r: now + ms }; buckets.set(ws, b); }
+// Per-socket token buckets, separated by `key` so e.g. chat and moves don't share a limit.
+export function allow(ws, limit = 30, ms = 10000, key = '') {
+  const now = Date.now();
+  let byKey = buckets.get(ws);
+  if (!byKey) { byKey = new Map(); buckets.set(ws, byKey); }
+  let b = byKey.get(key);
+  if (!b || now > b.r) { b = { n: 0, r: now + ms }; byKey.set(key, b); }
   return ++b.n <= limit;
 }

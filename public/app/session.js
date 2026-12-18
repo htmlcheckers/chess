@@ -108,6 +108,7 @@ export class RemoteOpponent {
       this.send({ t: 'step', rev, step, sig });
     });
   }
+  sendChat(text) { this.send({ t: 'chat', text }); }
   onLocalMove(step) { this.sendStep(this.s.log.length - 1, step); }
   onTurnStart() {}
   badSignature() {
@@ -152,6 +153,8 @@ export class RemoteOpponent {
       else if (ser(s.log[m.rev]) !== ser(m.step)) s.freeze('The room sent conflicting moves.');
     } else if (m.t === 'peers') s.emit('peers', m.n);
     else if (m.t === 'peer' && m.seat !== s.seat) this.peerPub = m.pub;
+    else if (m.t === 'chat') s.emit('chat', m);
+    else if (m.t === 'chatErr') s.emit('chat', { system: true, text: m.error });
     else if (m.t === 'err') s.freeze('The room rejected a move: ' + m.error);
   }
   dispose() { this.dead = true; clearTimeout(this.retry); this.ws?.close(); }

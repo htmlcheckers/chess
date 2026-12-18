@@ -23,7 +23,8 @@ button:hover:not(:disabled){border-color:var(--hi)} button:disabled{opacity:.45;
 #promo{display:flex;gap:8px;margin:10px 0} .pp{width:56px;height:56px;display:grid;place-items:center;padding:0} .pp .chip{width:70%}
 #moves{color:var(--mute);margin:12px 0;max-width:70ch}
 #captures{display:grid;gap:4px;margin:12px 0;color:var(--mute)}.capture-side{display:flex;align-items:center;gap:8px;min-height:28px}.taken{display:flex;align-items:center;gap:2px;flex:1}.taken .chip{width:24px;height:24px;aspect-ratio:1;object-fit:contain;box-shadow:none}.material{color:var(--ink);font-weight:600}
-#name,#link{flex:1;min-width:0;padding:10px;border-radius:6px;border:1px solid #4b5a6b;background:#222b36;color:var(--ink);font:inherit}
+#name,#link,#watchLink,#chatInput{flex:1;min-width:0;padding:10px;border-radius:6px;border:1px solid #4b5a6b;background:#222b36;color:var(--ink);font:inherit}
+#chatLog{list-style:none;margin:0 0 8px;padding:8px;max-height:180px;overflow-y:auto;background:#222b36;border:1px solid #4b5a6b;border-radius:6px;font-size:.95rem}#chatLog:empty{display:none}#chatLog li{padding:2px 0;overflow-wrap:anywhere}#chatLog li strong{color:var(--hi)}#chatLog li.system{color:var(--mute);font-style:italic}#chatForm{margin:0}
 [hidden]{display:none!important}
 h2{font:600 1.2rem Palatino,Georgia,serif;margin:22px 0 0}#games{list-style:none;padding:0;margin:0}#games li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #4b5a6b}#games span{color:var(--mute);margin-left:8px}#lobbyNote{color:var(--mute);margin:8px 0}
 </style></head>
@@ -51,6 +52,14 @@ h2{font:600 1.2rem Palatino,Georgia,serif;margin:22px 0 0}#games{list-style:none
   <div class="row"><button id="offerDraw" hidden>Offer draw</button><button id="acceptDraw" hidden>Accept draw</button><button id="flipBoard">Flip board</button><button id="resign">Resign</button><button id="leave">Leave game</button></div>
   <div id="invite" class="row" hidden><input id="link" readonly aria-label="Player invite link"><button id="copy">Copy invite</button><input id="watchLink" readonly aria-label="Spectator link"><button id="copyWatch">Copy watch link</button></div>
   <p id="moves"></p>
+  <section id="chat" hidden aria-label="Game chat">
+    <h2>Chat</h2>
+    <ol id="chatLog" aria-live="polite"></ol>
+    <form id="chatForm" class="row">
+      <input id="chatInput" maxlength="200" placeholder="Message" aria-label="Chat message" autocomplete="off">
+      <button type="submit">Send</button>
+    </form>
+  </section>
 </section>
 </main>
 <script type="module" src="app/main.js"></script>

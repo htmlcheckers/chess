@@ -205,7 +205,7 @@ export class RemoteOpponent {
     p.dc = dc;
     dc.onopen = () => { p.open = true; };
     dc.onclose = () => { p.open = false; };
-    dc.onmessage = () => {};                 // spectators are read-only
+    dc.onmessage = e => { try { this.msg(JSON.parse(e.data)).catch(() => this.badSignature()); } catch {} };
   }
   async handleSignal(m) {
     const { sdp, candidate } = m.payload || {};

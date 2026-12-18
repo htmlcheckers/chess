@@ -16,7 +16,7 @@ and signed steps are built. Rules and auth have unit tests. Nothing has been run
 
 ## Security and abuse
 - [x] Opponent client verifies step signatures (needs the other seat's public key in `hello`).
-- [ ] Token revocation or shorter lifetime; refresh on reconnect is already handled.
+- [x] Token revocation or shorter lifetime; refresh on reconnect is already handled.
 - [ ] Replace the in-memory `/api/session` limiter with a Cloudflare rate-limit binding.
 - [ ] Turnstile (or similar) on session issue to slow bots.
 - [x] Check the `Origin` header on WebSocket upgrades.

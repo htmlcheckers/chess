@@ -86,8 +86,10 @@ export class GameRoom {
       return new Response(null, { status: 101, webSocket: client });
     }
     server.serializeAttachment({ seat, rid, pid: p.pid });
-    server.send(JSON.stringify({ t: 'hello', seat, log: room.log, peers: this.ctx.getWebSockets().length }));
+    const peer = seat ? room.seats[seat === 'w' ? 'b' : 'w']?.pub ?? null : null;
+    server.send(JSON.stringify({ t: 'hello', seat, log: room.log, sigs: room.sigs, peer, peers: this.ctx.getWebSockets().length }));
     this.broadcast({ t: 'peers', n: this.ctx.getWebSockets().length });
+    if (seat) this.broadcast({ t: 'peer', seat, pub: p.pub });
     await this.ctx.storage.setAlarm(Date.now() + RETENTION_MS);
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -97,12 +99,15 @@ export class GameRoom {
     let m; try { m = JSON.parse(raw); } catch { return; }
     const { seat, rid } = ws.deserializeAttachment();
     const room = await this.load();
-    if (m.t === 'sync') return ws.send(JSON.stringify({ t: 'hello', seat, log: room.log, peers: this.ctx.getWebSockets().length }));
+    if (m.t === 'sync') {
+      const peer = seat ? room.seats[seat === 'w' ? 'b' : 'w']?.pub ?? null : null;
+      return ws.send(JSON.stringify({ t: 'hello', seat, log: room.log, sigs: room.sigs, peer, peers: this.ctx.getWebSockets().length }));
+    }
     if (m.t !== 'step' || !seat || !Number.isInteger(m.rev)) return;
     const err = error => ws.send(JSON.stringify({ t: 'err', error }));
     if (m.rev < room.log.length) {            // idempotent resend: same step is just re-acked
       return def.serialize(m.step || {}) === def.serialize(room.log[m.rev])
-        ? ws.send(JSON.stringify({ t: 'step', rev: m.rev, step: room.log[m.rev], by: seat })) : err('conflict');
+        ? ws.send(JSON.stringify({ t: 'step', rev: m.rev, step: room.log[m.rev], by: seat, sig: room.sigs[m.rev] })) : err('conflict');
     }
     if (m.rev > room.log.length) return err('ahead');
     if (room.log.length >= MAX_LOG) return err('log full');

@@ -15,7 +15,7 @@ and signed steps are built. Rules and auth have unit tests. Nothing has been run
 - [ ] Time controls (clocks), with server-side timeout handling in the room.
 
 ## Security and abuse
-- [ ] Opponent client verifies step signatures (needs the other seat's public key in `hello`).
+- [x] Opponent client verifies step signatures (needs the other seat's public key in `hello`).
 - [ ] Token revocation or shorter lifetime; refresh on reconnect is already handled.
 - [ ] Replace the in-memory `/api/session` limiter with a Cloudflare rate-limit binding.
 - [ ] Turnstile (or similar) on session issue to slow bots.

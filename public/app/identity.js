@@ -1,6 +1,7 @@
 // Browser identity: one ECDSA key pair per browser, exchanged for a 1 h session token.
 const ECDSA = { name: 'ECDSA', namedCurve: 'P-256' };
 const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)), c => c.charCodeAt(0));
 let pair, tok;
 async function keys() {
   if (pair) return pair;
@@ -26,5 +27,11 @@ export const identity = {
   async sign(msg) {
     const { priv } = await keys();
     return b64(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, priv, new TextEncoder().encode(msg)));
+  },
+  async verify(pub, sig, msg) {
+    try {
+      const key = await crypto.subtle.importKey('jwk', pub, ECDSA, false, ['verify']);
+      return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, unb64(sig), new TextEncoder().encode(msg));
+    } catch { return false; }
   },
 };

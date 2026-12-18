@@ -85,7 +85,9 @@ export class RemoteOpponent {
     u.protocol = u.protocol.replace('http', 'ws');
     const ws = (this.ws = new WebSocket(u));
     ws.onopen = () => this.s.emit('net', 'online');
-    ws.onmessage = e => this.msg(JSON.parse(e.data));
+    ws.onmessage = e => {
+      this.incoming = (this.incoming || Promise.resolve()).then(() => this.msg(JSON.parse(e.data))).catch(() => this.badSignature());
+    };
     ws.onclose = () => {
       this.s.emit('net', 'offline');
       if (!this.dead) this.retry = setTimeout(() => this.connect(), Math.min(30000, 1000 * 2 ** this.n++));
@@ -101,22 +103,48 @@ export class RemoteOpponent {
   }
   onLocalMove(step) { this.sendStep(this.s.log.length - 1, step); }
   onTurnStart() {}
-  msg(m) {
+  badSignature() {
+    this.dead = true; this.s.freeze('An opponent move failed signature verification.'); this.ws?.close();
+  }
+  async verifyOpponentStep(step, rev, sig, by) {
+    if (!this.s.seat) return true;
+    if (by === this.s.seat) return true;
+    if (!this.peerPub || typeof sig !== 'string') return false;
+    return this.id.verify(this.peerPub, sig, `${this.room}:${rev}:${this.s.def.serialize(step)}`);
+  }
+  async verifyHistory(log, sigs) {
+    if (!this.s.seat) return true;
+    if (!Array.isArray(log) || !Array.isArray(sigs) || sigs.length < log.length) return false;
+    try {
+      let state = this.s.def.initial();
+      for (let rev = 0; rev < log.length; rev++) {
+        const step = log[rev], by = step.resign || state.turn;
+        if (!(await this.verifyOpponentStep(step, rev, sigs[rev], by))) return false;
+        state = this.s.def.apply(state, step);
+      }
+      return true;
+    } catch { return false; }
+  }
+  async msg(m) {
     const s = this.s, ser = s.def.serialize;
     if (m.t === 'hello') {
       if (m.error === 'room_limit') {
         this.dead = true; s.freeze('You can join only one online game at a time.'); this.ws?.close(); return;
       }
-      this.n = 0; s.seat = m.seat; s.emit('peers', m.peers);
+      this.n = 0; s.seat = m.seat; this.peerPub = m.peer || null; s.emit('peers', m.peers);
+      if (!(await this.verifyHistory(m.log, m.sigs))) return this.badSignature();
       const { action, k } = reconcile(s.log.map(ser), m.log.map(ser));
       if (action === 'conflict') return s.freeze('Your saved game and the room disagree.');
       if (action === 'server') s.replay(m.log);
       if (action === 'push') s.log.slice(k).forEach((step, j) => this.sendStep(k + j, step));
       s.persist(); s.emit('change');
     } else if (m.t === 'step') {
+      if (!(await this.verifyOpponentStep(m.step, m.rev, m.sig, m.by))) return this.badSignature();
       if (m.rev === s.log.length) s.append(m.step, m.by);
       else if (m.rev > s.log.length) this.send({ t: 'sync' });
+      else if (ser(s.log[m.rev]) !== ser(m.step)) s.freeze('The room sent conflicting moves.');
     } else if (m.t === 'peers') s.emit('peers', m.n);
+    else if (m.t === 'peer' && m.seat !== s.seat) this.peerPub = m.pub;
     else if (m.t === 'err') s.freeze('The room rejected a move: ' + m.error);
   }
   dispose() { this.dead = true; clearTimeout(this.retry); this.ws?.close(); }

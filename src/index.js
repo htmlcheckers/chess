@@ -45,15 +45,47 @@ export class GameRoom {
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
     const url = new URL(req.url), p = await verifyToken(this.env, url.searchParams.get('token'));
     if (!p) return new Response('Unauthorized', { status: 401 });
-    const room = await this.load();
-    let seat = ['w', 'b'].find(s => room.seats[s]?.pid === p.pid) ?? null;
-    if (!seat) {
-      seat = ['w', 'b'].find(s => !room.seats[s]) ?? null;
-      if (seat) { room.seats[seat] = { pid: p.pid, pub: p.pub }; await this.ctx.storage.put('room', room); }
+    const admission = await this.ctx.storage.transaction(async tx => {
+      const room = (await tx.get('room')) ?? { seats: {}, log: [], sigs: [] };
+      let seat = ['w', 'b'].find(s => room.seats[s]?.pid === p.pid) ?? null, claimed = false;
+      if (!seat) {
+        seat = ['w', 'b'].find(s => !room.seats[s]) ?? null;
+        if (seat) { room.seats[seat] = { pid: p.pid, pub: p.pub }; await tx.put('room', room); claimed = true; }
+      }
+      return { room, seat, claimed };
+    });
+    const { room, seat } = admission;
+    const unclaim = async () => {
+      if (!admission.claimed) return;
+      await this.ctx.storage.transaction(async tx => {
+        const current = (await tx.get('room')) ?? { seats: {}, log: [], sigs: [] };
+        for (const s of ['w', 'b']) if (current.seats[s]?.pid === p.pid) delete current.seats[s];
+        await tx.put('room', current);
+      });
+    };
+    const rid = url.pathname.split('/')[3];
+    let roomLimit = false;
+    if (seat) {
+      const admission = await this.env.LOBBY.get(this.env.LOBBY.idFromName('main')).fetch(new Request('https://lobby.internal/internal/room/attach', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: p.pid, rid }),
+      }));
+      if (admission.status === 409) {
+        roomLimit = true;
+        await unclaim();
+      } else if (!admission.ok) {
+        await unclaim();
+        return new Response('Room admission unavailable', { status: 503 });
+      }
     }
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ seat, rid: url.pathname.split('/')[3] });
+    if (roomLimit) {
+      server.serializeAttachment({ seat: null, rid, pid: p.pid });
+      server.send(JSON.stringify({ t: 'hello', seat: null, log: room.log, peers: this.ctx.getWebSockets().length, error: 'room_limit' }));
+      server.close(1008, 'One online room per player');
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    server.serializeAttachment({ seat, rid, pid: p.pid });
     server.send(JSON.stringify({ t: 'hello', seat, log: room.log, peers: this.ctx.getWebSockets().length }));
     this.broadcast({ t: 'peers', n: this.ctx.getWebSockets().length });
     await this.ctx.storage.setAlarm(Date.now() + RETENTION_MS);
@@ -85,6 +117,25 @@ export class GameRoom {
     await this.ctx.storage.setAlarm(Date.now() + RETENTION_MS);
     this.broadcast({ t: 'step', rev: m.rev, step, by: seat, sig: m.sig });
   }
-  webSocketClose() { this.broadcast({ t: 'peers', n: Math.max(0, this.ctx.getWebSockets().length - 1) }); }
-  async alarm() { await this.ctx.storage.deleteAll(); }
+  async webSocketClose(ws) {
+    const { rid, pid } = ws.deserializeAttachment();
+    this.broadcast({ t: 'peers', n: Math.max(0, this.ctx.getWebSockets().length - 1) });
+    if (pid && !this.ctx.getWebSockets().some(w => w !== ws && w.deserializeAttachment().pid === pid)) {
+      await this.env.LOBBY.get(this.env.LOBBY.idFromName('main')).fetch(new Request('https://lobby.internal/internal/room/detach', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid, rid }),
+      }));
+    }
+  }
+  async alarm() {
+    const sockets = this.ctx.getWebSockets(), players = new Map();
+    for (const ws of sockets) {
+      const { pid, rid } = ws.deserializeAttachment();
+      if (pid) players.set(pid, rid);
+      ws.close(1001, 'Room expired');
+    }
+    await Promise.all([...players].map(([pid, rid]) => this.env.LOBBY.get(this.env.LOBBY.idFromName('main')).fetch(new Request('https://lobby.internal/internal/room/detach', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid, rid }),
+    }))));
+    await this.ctx.storage.deleteAll();
+  }
 }

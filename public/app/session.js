@@ -104,6 +104,9 @@ export class RemoteOpponent {
   msg(m) {
     const s = this.s, ser = s.def.serialize;
     if (m.t === 'hello') {
+      if (m.error === 'room_limit') {
+        this.dead = true; s.freeze('You can join only one online game at a time.'); this.ws?.close(); return;
+      }
       this.n = 0; s.seat = m.seat; s.emit('peers', m.peers);
       const { action, k } = reconcile(s.log.map(ser), m.log.map(ser));
       if (action === 'conflict') return s.freeze('Your saved game and the room disagree.');

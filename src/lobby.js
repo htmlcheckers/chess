@@ -2,6 +2,7 @@
 // A listing only names a room id; the seat is always claimed in the room itself.
 import { verifyToken, allow } from './auth.js';
 const TTL = 150000, MAX_MSG = 512, ID = /^[a-z0-9]{8,24}$/;
+const PID = /^[\w-]{22}$/;
 
 export class Lobby {
   constructor(ctx, env) { this.ctx = ctx; this.env = env; }
@@ -18,6 +19,23 @@ export class Lobby {
   broadcast(m) { const s = JSON.stringify(m); for (const w of this.ctx.getWebSockets()) try { w.send(s); } catch {} }
 
   async fetch(req) {
+    const url = new URL(req.url);
+    if ((url.pathname === '/internal/room/attach' || url.pathname === '/internal/room/detach') && req.method === 'POST') {
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const { pid, rid } = body || {};
+      if (!PID.test(pid || '') || !ID.test(rid || '')) return new Response('Bad request', { status: 400 });
+      const status = await this.ctx.storage.transaction(async tx => {
+        const active = (await tx.get('active')) ?? {};
+        if (url.pathname.endsWith('/attach')) {
+          const current = active[pid];
+          if (current && current.rid !== rid) return 409;
+          active[pid] = { rid };
+        } else if (active[pid]?.rid === rid) delete active[pid];
+        await tx.put('active', active);
+        return 204;
+      });
+      return new Response(status === 409 ? 'Room limit' : null, { status });
+    }
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
     const p = await verifyToken(this.env, new URL(req.url).searchParams.get('token'));
     if (!p) return new Response('Unauthorized', { status: 401 });

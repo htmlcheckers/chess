@@ -20,7 +20,7 @@ and signed steps are built. Rules and auth have unit tests. Nothing has been run
 - [ ] Replace the in-memory `/api/session` limiter with a Cloudflare rate-limit binding.
 - [ ] Turnstile (or similar) on session issue to slow bots.
 - [x] Check the `Origin` header on WebSocket upgrades.
-- [ ] Per-player cap on concurrent rooms (the lobby already allows one listing per player).
+- [x] Per-player cap on concurrent rooms (the lobby already allows one listing per player).
 
 ## Multiplayer
 - [ ] Ratings (Glicko-2 or openskill) keyed by player id, with rating-band matchmaking.

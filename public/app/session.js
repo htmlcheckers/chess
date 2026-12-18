@@ -81,14 +81,14 @@ export function reconcile(a, b) {
 // Remote seat over the room WebSocket relay (authoritative room replays every step).
 export class RemoteOpponent {
   kind = 'remote'; n = 0;
-  constructor(s, room, id) { Object.assign(this, { s, room, id }); }
+  constructor(s, room, id, spectator = false) { Object.assign(this, { s, room, id, spectator }); }
   async connect() {
     let t;
     try { t = await this.id.token(); } catch {
       if (!this.dead) this.retry = setTimeout(() => this.connect(), Math.min(30000, 1000 * 2 ** this.n++));
       return;
     }
-    const u = new URL(`/api/room/${this.room}/ws?token=${t}`, location.href);
+    const u = new URL(`/api/room/${this.room}/ws?token=${t}${this.spectator ? '&watch=1' : ''}`, location.href);
     u.protocol = u.protocol.replace('http', 'ws');
     const ws = (this.ws = new WebSocket(u));
     ws.onopen = () => this.s.emit('net', 'online');

@@ -13,23 +13,25 @@ const lobby = new LobbyClient(identity);
 function open(session) {
   S?.opp?.dispose(); S = session; sel = null; peers = 0; net = ''; boardFlipped = false;
   S.on('change', render); S.on('freeze', render);
-  S.on('net', v => { net = v; render(); }); S.on('peers', n => { peers = n; if (n >= 2) { stopQuick(); lobby.withdraw(); } render(); });
-  localStorage.setItem('chess:last', JSON.stringify({ id: S.id, mode: S.mode }));
+  S.on('net', v => { net = v; render(); }); S.on('peers', n => { peers = n; if (n >= 2 && !S.spectator) { stopQuick(); lobby.withdraw(); } render(); });
+  localStorage.setItem('chess:last', JSON.stringify({ id: S.id, mode: S.mode, watch: !!S.spectator }));
   $('#menu').hidden = true; $('#game').hidden = false; render();
 }
 function playComputer(side) {
   const s = new GameSession({ id: 'cpu' + rnd(8), seat: side, mode: 'computer' });
   s.opp = new ComputerOpponent(side === 'w' ? 'b' : 'w'); open(s); s.persist(); s.opp.onTurnStart(s);
 }
-function playOnline(id) {
+function playOnline(id, spectator = false) {
   const s = new GameSession({ id, mode: 'online' });
-  s.restore(); s.opp = new RemoteOpponent(s, id, identity); open(s); s.opp.connect();
-  history.replaceState(null, '', '#join=' + id);
+  s.spectator = spectator;
+  if (!spectator) s.restore();
+  s.opp = new RemoteOpponent(s, id, identity, spectator); open(s); s.opp.connect();
+  history.replaceState(null, '', '#join=' + id + (spectator ? '&watch=1' : ''));
 }
 function resume() {
   const l = JSON.parse(localStorage.getItem('chess:last') || 'null');
   if (!l) return;
-  if (l.mode === 'online') return playOnline(l.id);
+  if (l.mode === 'online') return playOnline(l.id, l.watch);
   const s = new GameSession({ id: l.id, mode: 'computer' });
   if (!s.restore()) return;
   s.opp = new ComputerOpponent(s.seat === 'w' ? 'b' : 'w'); open(s); s.opp.onTurnStart(s);
@@ -55,6 +57,7 @@ function render() {
   let txt;
   if (S.frozen) txt = S.frozen;
   else if (out) txt = out.winner ? `${name(out.winner)} wins by ${out.reason}` : `Draw by ${out.reason}`;
+  else if (S.spectator) txt = 'Watching this game.';
   else if (S.mode === 'online' && net === 'online' && !S.seat) txt = 'This room is full.';
   else if (S.mode === 'online' && peers < 2) txt = 'Waiting for your opponent. Share the link below.';
   else txt = `${name(st.turn)} to move${king >= 0 ? ', in check' : ''}${S.seat && st.turn === S.seat ? ' (you)' : ''}`;
@@ -62,9 +65,15 @@ function render() {
   else if (!out && S.offerNext) txt += ' — Draw offer will accompany your next move.';
   $('#status').textContent = txt;
   $('#net').textContent = S.mode === 'online' ? (net === 'online' ? 'Connected' : 'Reconnecting…') : '';
-  $('#invite').hidden = S.mode !== 'online'; if (S.mode === 'online') $('#link').value = location.href;
+  $('#invite').hidden = S.mode !== 'online';
+  if (S.mode === 'online') {
+    const invite = new URL(location.href), watch = new URL(location.href);
+    invite.hash = `join=${S.id}`; watch.hash = `join=${S.id}&watch=1`;
+    $('#link').value = invite.href; $('#watchLink').value = watch.href;
+  }
   $('#resign').disabled = !!(out || S.frozen || !S.seat);
-  $('#offerDraw').hidden = S.mode !== 'online';
+  $('#resign').hidden = !!S.spectator;
+  $('#offerDraw').hidden = S.mode !== 'online' || !!S.spectator;
   $('#offerDraw').disabled = !!(out || S.frozen || !S.seat || S.state.turn !== S.seat || st.drawOffer);
   $('#offerDraw').textContent = S.offerNext ? 'Cancel draw offer' : 'Offer draw';
   $('#acceptDraw').hidden = S.mode !== 'online' || !S.seat || !st.drawOffer || st.drawOffer === S.seat || !!out;
@@ -116,6 +125,7 @@ $('#offerDraw').onclick = () => S.toggleDrawOffer();
 $('#acceptDraw').onclick = () => S.play({ acceptDraw: true });
 $('#flipBoard').onclick = () => { boardFlipped = !boardFlipped; render(); };
 $('#copy').onclick = () => navigator.clipboard?.writeText($('#link').value);
+$('#copyWatch').onclick = () => navigator.clipboard?.writeText($('#watchLink').value);
 $('#resume').hidden = !localStorage.getItem('chess:last');
 const myName = () => $('#name').value.trim() || 'Guest';
 $('#name').value = localStorage.getItem('chess:name') || '';
@@ -147,4 +157,4 @@ lobby.on('none', () => {                       // nobody waiting: open a room an
   quickTimer = setInterval(() => lobby.quick(), 4000);
 });
 lobby.connect();
-const j = location.hash.match(/^#join=([a-z0-9]{8,24})$/); if (j) playOnline(j[1]);
+const j = location.hash.match(/^#join=([a-z0-9]{8,24})(?:&watch=1)?$/); if (j) playOnline(j[1], location.hash.endsWith('&watch=1'));

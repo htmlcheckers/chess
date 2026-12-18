@@ -81,7 +81,7 @@ export function reconcile(a, b) {
 // Remote seat over the room WebSocket relay (authoritative room replays every step).
 export class RemoteOpponent {
   kind = 'remote'; n = 0;
-  constructor(s, room, id, spectator = false) { Object.assign(this, { s, room, id, spectator, rtcOpen: false, pc: null, dc: null }); }
+  constructor(s, room, id, spectator = false) { Object.assign(this, { s, room, id, spectator, rtcOpen: false, pc: null, dc: null, spectatorPeers: new Map(), iceServers: null }); }
   async connect() {
     let t;
     try { t = await this.id.token(); } catch {
@@ -91,7 +91,7 @@ export class RemoteOpponent {
     const u = new URL(`/api/room/${this.room}/ws?token=${t}${this.spectator ? '&watch=1' : ''}`, location.href);
     u.protocol = u.protocol.replace('http', 'ws');
     const ws = (this.ws = new WebSocket(u));
-    ws.onopen = () => { this.s.emit('net', 'online'); if (!this.spectator) this.startWebRTC(); };
+    ws.onopen = () => { this.s.emit('net', 'online'); this.startWebRTC(); };
     ws.onmessage = e => {
       this.incoming = (this.incoming || Promise.resolve()).then(() => this.msg(JSON.parse(e.data))).catch(() => this.badSignature());
     };
@@ -105,8 +105,10 @@ export class RemoteOpponent {
   sendStep(rev, step) {
     this.q = (this.q || Promise.resolve()).then(async () => {
       const sig = await this.id.sign(`${this.room}:${rev}:${this.s.def.serialize(step)}`);
-      const m = { t: 'step', rev, step, sig };
-      if (this.rtcOpen && this.dc?.readyState === 'open') this.dc.send(JSON.stringify(m)); else this.send(m);
+      const m = { t: 'step', rev, step, sig }, raw = JSON.stringify(m);
+      this.send(m);                                   // authoritative relay (also feeds WS spectators)
+      if (this.rtcOpen && this.dc?.readyState === 'open') this.dc.send(raw);
+      for (const p of this.spectatorPeers.values()) if (p.open && p.dc?.readyState === 'open') p.dc.send(raw);
     });
   }
   sendChat(text) {
@@ -162,17 +164,33 @@ export class RemoteOpponent {
     else if (m.t === 'chatErr') s.emit('chat', { system: true, text: m.error });
     else if (m.t === 'err') s.freeze('The room rejected a move: ' + m.error);
   }
-  startWebRTC() {
-    if (this.spectator || !this.s.seat || this.pc) return;
+  async ice() {
+    if (this.iceServers) return this.iceServers;
+    let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+    try { const r = await fetch('/api/ice'); if (r.ok) { const j = await r.json(); if (Array.isArray(j.iceServers) && j.iceServers.length) iceServers = j.iceServers; } } catch {}
+    return (this.iceServers = iceServers);
+  }
+  async startWebRTC() {
+    if (this.pc) return;
+    const iceServers = await this.ice();
+    if (this.spectator) {                    // watch-only peer: offer to White, receive a data channel
+      this.pc = new RTCPeerConnection({ iceServers });
+      this.pc.onicecandidate = e => { if (e.candidate) this.send({ t: 'signal', to: 'w', payload: { candidate: e.candidate } }); };
+      this.setupDataChannel(this.pc.createDataChannel('chess'));
+      const offer = await this.pc.createOffer();
+      await this.pc.setLocalDescription(offer);
+      return this.send({ t: 'signal', to: 'w', payload: { sdp: this.pc.localDescription } });
+    }
+    if (!this.s.seat) return;
     const peer = (this.s.seat === 'w') ? 'b' : 'w';
-    this.pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    this.pc = new RTCPeerConnection({ iceServers });
     this.pc.onicecandidate = e => { if (e.candidate) this.send({ t: 'signal', to: peer, payload: { candidate: e.candidate } }); };
     this.pc.ondatachannel = e => this.setupDataChannel(e.channel);
     if (this.s.seat === 'w') {
-      const dc = this.pc.createDataChannel('chess');
-      this.setupDataChannel(dc);
-      this.pc.createOffer().then(o => this.pc.setLocalDescription(o)).then(() =>
-        this.send({ t: 'signal', to: peer, payload: { sdp: this.pc.localDescription } }));
+      this.setupDataChannel(this.pc.createDataChannel('chess'));
+      const offer = await this.pc.createOffer();
+      await this.pc.setLocalDescription(offer);
+      this.send({ t: 'signal', to: peer, payload: { sdp: this.pc.localDescription } });
     }
   }
   setupDataChannel(dc) {
@@ -181,20 +199,61 @@ export class RemoteOpponent {
     dc.onclose = () => { this.rtcOpen = false; };
     dc.onmessage = e => { try { this.msg(JSON.parse(e.data)).catch(() => this.badSignature()); } catch {} };
   }
+  setupSpectatorChannel(key, dc) {
+    const p = this.spectatorPeers.get(key);
+    if (!p) return;
+    p.dc = dc;
+    dc.onopen = () => { p.open = true; };
+    dc.onclose = () => { p.open = false; };
+    dc.onmessage = () => {};                 // spectators are read-only
+  }
   async handleSignal(m) {
-    if (!this.s.seat) return;
-    if (!this.pc) this.startWebRTC();
     const { sdp, candidate } = m.payload || {};
+    if (this.spectator) {
+      if (m.from !== 'w' || !this.pc) return;
+      if (sdp) await this.pc.setRemoteDescription(sdp);
+      if (candidate) await this.pc.addIceCandidate(candidate);
+      return;
+    }
+    if (!this.s.seat) return;
+    if (m.from === 'w' || m.from === 'b') {  // player-to-player signaling
+      if (!this.pc) await this.startWebRTC();
+      if (sdp) {
+        await this.pc.setRemoteDescription(sdp);
+        if (sdp.type === 'offer') {
+          const answer = await this.pc.createAnswer();
+          await this.pc.setLocalDescription(answer);
+          this.send({ t: 'signal', to: m.from, payload: { sdp: this.pc.localDescription } });
+        }
+      }
+      if (candidate) await this.pc.addIceCandidate(candidate);
+      return;
+    }
+    if (this.s.seat !== 'w') return;          // only White answers spectator offers
+    let p = this.spectatorPeers.get(m.from);
+    if (!p) {
+      const iceServers = await this.ice();
+      const pc = new RTCPeerConnection({ iceServers });
+      pc.onicecandidate = e => { if (e.candidate) this.send({ t: 'signal', to: m.from, payload: { candidate: e.candidate } }); };
+      pc.ondatachannel = e => this.setupSpectatorChannel(m.from, e.channel);
+      p = { pc, dc: null, open: false };
+      this.spectatorPeers.set(m.from, p);
+    }
     if (sdp) {
-      await this.pc.setRemoteDescription(sdp);
+      await p.pc.setRemoteDescription(sdp);
       if (sdp.type === 'offer') {
-        const answer = await this.pc.createAnswer();
-        await this.pc.setLocalDescription(answer);
-        this.send({ t: 'signal', to: m.from, payload: { sdp: this.pc.localDescription } });
+        const answer = await p.pc.createAnswer();
+        await p.pc.setLocalDescription(answer);
+        this.send({ t: 'signal', to: m.from, payload: { sdp: p.pc.localDescription } });
       }
     }
-    if (candidate) await this.pc.addIceCandidate(candidate);
+    if (candidate) await p.pc.addIceCandidate(candidate);
   }
-  closeWebRTC() { try { this.dc?.close(); } catch {} try { this.pc?.close(); } catch {} this.dc = null; this.pc = null; this.rtcOpen = false; }
+  closeWebRTC() {
+    try { this.dc?.close(); } catch {}
+    try { this.pc?.close(); } catch {}
+    for (const p of this.spectatorPeers.values()) { try { p.dc?.close(); } catch {} try { p.pc.close(); } catch {} }
+    this.spectatorPeers.clear(); this.dc = null; this.pc = null; this.rtcOpen = false;
+  }
   dispose() { this.dead = true; clearTimeout(this.retry); this.closeWebRTC(); this.ws?.close(); }
 }

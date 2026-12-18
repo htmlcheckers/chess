@@ -10,6 +10,18 @@ const sameOrigin = req => {
   try { return new URL(req.headers.get('Origin')).origin === new URL(req.url).origin; }
   catch { return false; }
 };
+async function iceServers(env) {
+  if (env.ICE_SERVERS) {
+    try { const v = JSON.parse(env.ICE_SERVERS); if (Array.isArray(v) && v.length) return v; } catch {}
+  }
+  if (env.ICE_PROVIDER === 'metered' && env.METERED_API_KEY && env.METERED_DOMAIN) {
+    try {
+      const r = await fetch(`https://${env.METERED_DOMAIN}.metered.live/api/v1/turn/credentials?apiKey=${encodeURIComponent(env.METERED_API_KEY)}`);
+      if (r.ok) { const v = await r.json(); if (Array.isArray(v) && v.length) return v; }
+    } catch {}
+  }
+  return [{ urls: 'stun:stun.l.google.com:19302' }];
+}
 async function validTurnstile(req, env, token) {
   const { TURNSTILE_SITE_KEY: sitekey, TURNSTILE_SECRET_KEY: secret } = env;
   if (!sitekey && !secret) return true;
@@ -34,6 +46,9 @@ export default {
     }
     if (path === '/api/config' && req.method === 'GET') {
       return Response.json({ turnstileSiteKey: env.TURNSTILE_SITE_KEY || null }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+    if (path === '/api/ice' && req.method === 'GET') {
+      return Response.json({ iceServers: await iceServers(env) }, { headers: { 'Cache-Control': 'no-store' } });
     }
     if (path === '/api/session' && req.method === 'POST') {
       const { success } = await env.SESSION_LIMITER.limit({ key: req.headers.get('CF-Connecting-IP') || '?' });
@@ -113,13 +128,16 @@ export class GameRoom {
   async webSocketMessage(ws, raw) {
     if (typeof raw !== 'string' || raw.length > MAX_MSG || !allow(ws)) return;
     let m; try { m = JSON.parse(raw); } catch { return; }
-    const { seat, rid, spectator } = ws.deserializeAttachment();
-    if (m.t === 'signal') {                 // WebRTC offer/answer/ICE relay between the two seats
-      if (!seat || (m.to !== 'w' && m.to !== 'b') || !m.payload || typeof m.payload !== 'object') return;
+    const { seat, rid, spectator, pid } = ws.deserializeAttachment();
+    if (m.t === 'signal') {                 // WebRTC offer/answer/ICE relay (seat or spectator pid)
+      if ((!seat && !spectator) || typeof m.to !== 'string' || !m.payload || typeof m.payload !== 'object') return;
       if (!allow(ws, 30, 10000, 'signal')) return;
-      const out = JSON.stringify({ t: 'signal', from: seat, payload: m.payload });
+      const out = JSON.stringify({ t: 'signal', from: seat || pid, payload: m.payload });
+      const bySeat = m.to === 'w' || m.to === 'b';
       for (const w of this.ctx.getWebSockets()) {
-        if (w === ws || w.deserializeAttachment().seat !== m.to) continue;
+        if (w === ws) continue;
+        const a = w.deserializeAttachment();
+        if (bySeat ? a.seat !== m.to : a.pid !== m.to) continue;
         try { w.send(out); } catch {}
       }
       return;

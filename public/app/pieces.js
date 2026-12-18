@@ -1,10 +1,10 @@
-// Piece art. Placeholder = a coloured square per piece. To use real images, set `src`
-// (e.g. src: '/img/wK.svg'); any entry with a src is drawn as an <img> instead.
+// Piece art: vector SVGs in public/img (wK.svg ... bP.svg). Replace the files, or point `src` elsewhere.
+// Clear `src` to fall back to the coloured-square placeholder (`color`).
 export const PIECE_ASSETS = {
-  wK: { color: '#f2c14e', src: '' }, wQ: { color: '#f28ab2', src: '' }, wR: { color: '#6ec6f2', src: '' },
-  wB: { color: '#9be37f', src: '' }, wN: { color: '#f2a05c', src: '' }, wP: { color: '#f4f1e6', src: '' },
-  bK: { color: '#9a6d00', src: '' }, bQ: { color: '#9c2f66', src: '' }, bR: { color: '#1f6f9c', src: '' },
-  bB: { color: '#2f8a3c', src: '' }, bN: { color: '#b25a14', src: '' }, bP: { color: '#2b2b2b', src: '' },
+  wK: { color: '#f2c14e', src: '/img/wK.svg' }, wQ: { color: '#f28ab2', src: '/img/wQ.svg' }, wR: { color: '#6ec6f2', src: '/img/wR.svg' },
+  wB: { color: '#9be37f', src: '/img/wB.svg' }, wN: { color: '#f2a05c', src: '/img/wN.svg' }, wP: { color: '#f4f1e6', src: '/img/wP.svg' },
+  bK: { color: '#9a6d00', src: '/img/bK.svg' }, bQ: { color: '#9c2f66', src: '/img/bQ.svg' }, bR: { color: '#1f6f9c', src: '/img/bR.svg' },
+  bB: { color: '#2f8a3c', src: '/img/bB.svg' }, bN: { color: '#b25a14', src: '/img/bN.svg' }, bP: { color: '#2b2b2b', src: '/img/bP.svg' },
 };
 export const PIECE_NAMES = { K: 'King', Q: 'Queen', R: 'Rook', B: 'Bishop', N: 'Knight', P: 'Pawn' };
 export function pieceEl(code) {

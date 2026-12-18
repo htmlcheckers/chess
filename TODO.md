@@ -9,7 +9,7 @@ and signed steps are built. Rules and auth have unit tests. Nothing has been run
 - [ ] Check the piece SVGs on the board at small sizes and on mobile.
 
 ## Rules
-- [ ] Threefold repetition draw (needs position history in the state or log replay).
+- [x] Threefold repetition draw (needs position history in the state or log replay).
 - [ ] Draw offers and acceptance.
 - [ ] Standard algebraic notation (SAN) in the move list instead of coordinates.
 - [ ] Time controls (clocks), with server-side timeout handling in the room.

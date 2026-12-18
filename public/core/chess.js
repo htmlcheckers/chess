@@ -10,6 +10,10 @@ const at = (f, r) => (f < 0 || f > 7 || r < 0 || r > 7 ? -1 : r * 8 + f);
 export const other = t => (t === 'w' ? 'b' : 'w');
 export const sqName = i => 'abcdefgh'[i & 7] + (8 - (i >> 3));
 export const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
+const positionKey = s => {
+  const ep = s.ep >= 0 && legalMoves(s).some(m => m.ep) ? s.ep : -1;
+  return s.board.map(p => p || '-').join('') + s.turn + s.castle.split('').sort().join('') + ep;
+};
 
 const fromFen = f => {
   const b = [];
@@ -22,11 +26,13 @@ const fromFen = f => {
 
 export function initial(cfg = {}) {
   const [pl, t = 'w', c = 'KQkq', ep = '-'] = (cfg.fen || START + ' w KQkq -').split(' ');
-  return {
+  const s = {
     board: fromFen(pl), turn: t, castle: c === '-' ? '' : c,
     ep: ep === '-' ? -1 : 'abcdefgh'.indexOf(ep[0]) + (8 - +ep[1]) * 8,
     half: 0, rev: 0, over: null,
   };
+  s.positions = { [positionKey(s)]: 1 };
+  return s;
 }
 
 function attacked(b, sq, by) {
@@ -114,6 +120,7 @@ export function outcome(s) {
   if (s.half >= 100) return { winner: null, reason: 'fifty-move rule' };
   const rest = s.board.filter(p => p && p[1] !== 'K');
   if (!rest.length || (rest.length === 1 && 'BN'.includes(rest[0][1]))) return { winner: null, reason: 'insufficient material' };
+  if ((s.positions?.[positionKey(s)] || 0) >= 3) return { winner: null, reason: 'threefold repetition' };
   return null;
 }
 
@@ -132,8 +139,11 @@ export const chess = {
     if (step.resign) return { ...s, rev: s.rev + 1, over: { winner: other(step.resign), reason: 'resignation' } };
     const m = legalMoves(s).find(m => m.from === step.from && m.to === step.to && m.promo === step.promo);
     if (!m) throw new Error('illegal step');
-    return { ...make(s, m), rev: s.rev + 1 };
+    const next = { ...make(s, m), rev: s.rev + 1 };
+    const key = positionKey(next);
+    next.positions = { ...s.positions, [key]: (s.positions?.[key] || 0) + 1 };
+    return next;
   },
   serialize: st => (st.resign ? `resign-${st.resign}` : `${st.from}-${st.to}${st.promo || ''}`),
-  digest: s => s.board.map(p => p || '-').join('') + s.turn + s.castle + s.ep,
+  digest: positionKey,
 };

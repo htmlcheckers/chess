@@ -29,3 +29,4 @@ simple = { limit = 20, period = 60 }
 
 [vars]
 METERED_DOMAIN = "woody-checkers"
+ICE_PROVIDER = "metered"

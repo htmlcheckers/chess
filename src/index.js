@@ -73,6 +73,8 @@ export class GameRoom {
     const url = new URL(req.url), p = await verifyToken(this.env, url.searchParams.get('token'));
     if (!p) return new Response('Unauthorized', { status: 401 });
     const spectator = url.searchParams.get('watch') === '1';
+    const play = url.searchParams.get('play') === '1';
+    const discover = url.searchParams.get('discover') === '1' || !play;
     const admission = spectator ? { room: await this.load(), seat: null, claimed: false } : await this.ctx.storage.transaction(async tx => {
       const room = (await tx.get('room')) ?? { seats: {}, log: [], sigs: [] };
       let seat = ['w', 'b'].find(s => room.seats[s]?.pid === p.pid) ?? null, claimed = false;
@@ -113,22 +115,30 @@ export class GameRoom {
       server.close(1008, 'One online room per player');
       return new Response(null, { status: 101, webSocket: client });
     }
-    server.serializeAttachment({ seat, rid, pid: p.pid, spectator });
+    server.serializeAttachment({ seat, rid, pid: p.pid, spectator, play, discover });
     const peer = seat ? room.seats[seat === 'w' ? 'b' : 'w']?.pub ?? null : null;
-    server.send(JSON.stringify({ t: 'hello', seat, log: room.log, sigs: room.sigs, peer, peers: this.peerCount() }));
+    server.send(JSON.stringify(discover
+      ? { t: 'hello', seat, log: room.log, sigs: room.sigs, peer, peers: this.peerCount() }
+      : { t: 'hello', seat, peer, peers: this.peerCount() }));
     this.broadcast({ t: 'peers', n: this.peerCount() });
     if (seat) this.broadcast({ t: 'peer', seat, pub: p.pub });
     await this.ctx.storage.setAlarm(Date.now() + RETENTION_MS);
     return new Response(null, { status: 101, webSocket: client });
   }
   peerCount(exclude = null) {
-    return new Set(this.ctx.getWebSockets().filter(w => w !== exclude).map(w => w.deserializeAttachment().seat).filter(Boolean)).size;
+    const pids = new Set();
+    for (const w of this.ctx.getWebSockets()) {
+      if (w === exclude) continue;
+      const a = w.deserializeAttachment();
+      if (a?.seat && a?.pid) pids.add(a.pid);
+    }
+    return pids.size;
   }
   broadcast(m) { const s = JSON.stringify(m); for (const w of this.ctx.getWebSockets()) try { w.send(s); } catch {} }
   async webSocketMessage(ws, raw) {
     if (typeof raw !== 'string' || raw.length > MAX_MSG || !allow(ws)) return;
     let m; try { m = JSON.parse(raw); } catch { return; }
-    const { seat, rid, spectator, pid } = ws.deserializeAttachment();
+    const { seat, rid, spectator, pid, play, discover } = ws.deserializeAttachment();
     if (m.t === 'signal') {                 // WebRTC offer/answer/ICE relay (seat or spectator pid)
       if ((!seat && !spectator) || typeof m.to !== 'string' || !m.payload || typeof m.payload !== 'object') return;
       if (!allow(ws, 30, 10000, 'signal')) return;
@@ -154,6 +164,7 @@ export class GameRoom {
       return ws.send(JSON.stringify({ t: 'hello', seat, log: room.log, sigs: room.sigs, peer, peers: this.peerCount() }));
     }
     if (m.t !== 'step' || !Number.isInteger(m.rev)) return;
+    if (!play) return ws.send(JSON.stringify({ t: 'err', error: 'discovery socket is read-only' }));
     if (!seat) return ws.send(JSON.stringify({ t: 'err', error: 'spectators are read-only' }));
     const err = error => ws.send(JSON.stringify({ t: 'err', error }));
     if (m.rev < room.log.length) {            // idempotent resend: same step is just re-acked

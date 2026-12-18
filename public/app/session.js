@@ -78,47 +78,97 @@ export function reconcile(a, b) {
   return { action: a.length > b.length ? 'push' : a.length < b.length ? 'server' : 'continue', k };
 }
 
-// Remote seat over the room WebSocket relay (authoritative room replays every step).
+// Remote seat over a discovery WebSocket (signalling) plus an optional playing WebSocket
+// (authoritative relay) used only when WebRTC is unavailable. Game traffic prefers WebRTC.
 export class RemoteOpponent {
   kind = 'remote'; n = 0;
-  constructor(s, room, id, spectator = false) { Object.assign(this, { s, room, id, spectator, rtcOpen: false, pc: null, dc: null, spectatorPeers: new Map(), iceServers: null }); }
+  constructor(s, room, id, spectator = false) {
+    Object.assign(this, { s, room, id, spectator, rtcOpen: false, pc: null, dc: null, spectatorPeers: new Map(), iceServers: null,
+      discoveryWs: null, playWs: null, dead: false, incoming: Promise.resolve(), playIncoming: Promise.resolve() });
+  }
+  wsUrl(extra = '') {
+    const u = new URL(`/api/room/${this.room}/ws?token=${extra}`, location.href);
+    u.protocol = u.protocol.replace('http', 'ws');
+    return u;
+  }
+  async token() { return this.id.token(); }
   async connect() {
+    await this.connectDiscovery();
+    this.connectPlay();                 // temporary fallback until WebRTC is up
+    this.startWebRTC();
+  }
+  async connectDiscovery() {
     let t;
-    try { t = await this.id.token(); } catch {
-      if (!this.dead) this.retry = setTimeout(() => this.connect(), Math.min(30000, 1000 * 2 ** this.n++));
+    try { t = await this.token(); } catch {
+      if (!this.dead) this.retryDiscovery = setTimeout(() => this.connectDiscovery(), Math.min(30000, 1000 * 2 ** this.n++));
       return;
     }
-    const u = new URL(`/api/room/${this.room}/ws?token=${t}${this.spectator ? '&watch=1' : ''}`, location.href);
+    const u = new URL(`/api/room/${this.room}/ws?token=${t}&discover=1${this.spectator ? '&watch=1' : ''}`, location.href);
     u.protocol = u.protocol.replace('http', 'ws');
-    const ws = (this.ws = new WebSocket(u));
-    ws.onopen = () => { this.s.emit('net', 'online'); this.startWebRTC(); };
+    const ws = (this.discoveryWs = new WebSocket(u));
+    ws.onopen = () => { this.s.emit('net', this.rtcOpen ? 'webrtc' : 'online'); };
     ws.onmessage = e => {
-      this.incoming = (this.incoming || Promise.resolve()).then(() => this.msg(JSON.parse(e.data))).catch(() => this.badSignature());
+      this.incoming = this.incoming.then(() => this.msg(JSON.parse(e.data)).catch(() => this.badSignature()));
     };
     ws.onclose = () => {
-      this.closeWebRTC(); this.s.emit('net', 'offline');
-      if (!this.dead) this.retry = setTimeout(() => this.connect(), Math.min(30000, 1000 * 2 ** this.n++));
+      this.discoveryWs = null; this.s.emit('net', this.rtcOpen ? 'webrtc' : 'offline');
+      if (!this.dead) this.retryDiscovery = setTimeout(() => this.connectDiscovery(), Math.min(30000, 1000 * 2 ** this.n++));
     };
   }
-  send(m) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)); }
+  connectPlay() {
+    if (this.playWs && (this.playWs.readyState === 0 || this.playWs.readyState === 1)) return;
+    this.token().then(t => {
+      const u = new URL(`/api/room/${this.room}/ws?token=${t}&play=1${this.spectator ? '&watch=1' : ''}`, location.href);
+      u.protocol = u.protocol.replace('http', 'ws');
+      const ws = (this.playWs = new WebSocket(u));
+      ws.onopen = () => { if (!this.rtcOpen) this.s.emit('net', 'online'); };
+      ws.onmessage = e => {
+        this.playIncoming = this.playIncoming.then(() => this.msg(JSON.parse(e.data)).catch(() => this.badSignature()));
+      };
+      ws.onclose = () => {
+        this.playWs = null;
+        if (!this.rtcOpen && !this.dead) {
+          this.s.emit('net', 'offline');
+          setTimeout(() => this.connectPlay(), Math.min(30000, 1000 * 2 ** this.n++));
+        }
+      };
+    }).catch(() => {
+      if (!this.dead) setTimeout(() => this.connectPlay(), Math.min(30000, 1000 * 2 ** this.n++));
+    });
+  }
+  closePlay() {
+    try { this.playWs?.close(); } catch {}
+    this.playWs = null;
+  }
+  sendDiscovery(m) { if (this.discoveryWs?.readyState === 1) this.discoveryWs.send(JSON.stringify(m)); }
+  sendPlay(m) { if (this.playWs?.readyState === 1) this.playWs.send(JSON.stringify(m)); }
+  send(m) { this.sendDiscovery(m); }
   // Steps are signed with the player's key; sends are queued so order is preserved.
   sendStep(rev, step) {
     this.q = (this.q || Promise.resolve()).then(async () => {
       const sig = await this.id.sign(`${this.room}:${rev}:${this.s.def.serialize(step)}`);
       const m = { t: 'step', rev, step, sig }, raw = JSON.stringify(m);
-      this.send(m);                                   // authoritative relay (also feeds WS spectators)
-      if (this.rtcOpen && this.dc?.readyState === 'open') this.dc.send(raw);
+      if (this.rtcOpen && this.dc?.readyState === 'open') {
+        this.dc.send(raw);
+      } else {
+        if (!this.playWs || this.playWs.readyState > 1) this.connectPlay();
+        this.sendPlay(m);
+      }
       for (const p of this.spectatorPeers.values()) if (p.open && p.dc?.readyState === 'open') p.dc.send(raw);
     });
   }
   sendChat(text) {
     const m = { t: 'chat', text };
-    if (this.rtcOpen && this.dc?.readyState === 'open') this.dc.send(JSON.stringify(m)); else this.send(m);
+    if (this.rtcOpen && this.dc?.readyState === 'open') this.dc.send(JSON.stringify(m));
+    else {
+      if (!this.playWs || this.playWs.readyState > 1) this.connectPlay();
+      this.sendPlay(m);
+    }
   }
   onLocalMove(step) { this.sendStep(this.s.log.length - 1, step); }
   onTurnStart() {}
   badSignature() {
-    this.dead = true; this.s.freeze('An opponent move failed signature verification.'); this.ws?.close();
+    this.dead = true; this.s.freeze('An opponent move failed signature verification.'); this.closeWebRTC(); this.discoveryWs?.close(); this.playWs?.close();
   }
   async verifyOpponentStep(step, rev, sig, by) {
     if (!this.s.seat) return true;
@@ -143,19 +193,21 @@ export class RemoteOpponent {
     const s = this.s, ser = s.def.serialize;
     if (m.t === 'hello') {
       if (m.error === 'room_limit') {
-        this.dead = true; s.freeze('You can join only one online game at a time.'); this.ws?.close(); return;
+        this.dead = true; s.freeze('You can join only one online game at a time.'); this.discoveryWs?.close(); return;
       }
       this.n = 0; s.seat = m.seat; this.peerPub = m.peer || null; s.emit('peers', m.peers);
-      if (!(await this.verifyHistory(m.log, m.sigs))) return this.badSignature();
-      const { action, k } = reconcile(s.log.map(ser), m.log.map(ser));
-      if (action === 'conflict') return s.freeze('Your saved game and the room disagree.');
-      if (action === 'server') s.replay(m.log);
-      if (action === 'push') s.log.slice(k).forEach((step, j) => this.sendStep(k + j, step));
-      s.persist(); s.emit('change');
+      if (Array.isArray(m.log) && Array.isArray(m.sigs)) {
+        if (!(await this.verifyHistory(m.log, m.sigs))) return this.badSignature();
+        const { action, k } = reconcile(s.log.map(ser), m.log.map(ser));
+        if (action === 'conflict') return s.freeze('Your saved game and the room disagree.');
+        if (action === 'server') s.replay(m.log);
+        if (action === 'push') s.log.slice(k).forEach((step, j) => this.sendStep(k + j, step));
+        s.persist(); s.emit('change');
+      }
     } else if (m.t === 'step') {
       if (!(await this.verifyOpponentStep(m.step, m.rev, m.sig, m.by))) return this.badSignature();
       if (m.rev === s.log.length) s.append(m.step, m.by);
-      else if (m.rev > s.log.length) this.send({ t: 'sync' });
+      else if (m.rev > s.log.length) this.sendDiscovery({ t: 'sync' });
       else if (ser(s.log[m.rev]) !== ser(m.step)) s.freeze('The room sent conflicting moves.');
     } else if (m.t === 'signal') return this.handleSignal(m);
     else if (m.t === 'peers') s.emit('peers', m.n);
@@ -175,28 +227,28 @@ export class RemoteOpponent {
     const iceServers = await this.ice();
     if (this.spectator) {                    // watch-only peer: offer to White, receive a data channel
       this.pc = new RTCPeerConnection({ iceServers });
-      this.pc.onicecandidate = e => { if (e.candidate) this.send({ t: 'signal', to: 'w', payload: { candidate: e.candidate } }); };
+      this.pc.onicecandidate = e => { if (e.candidate) this.sendDiscovery({ t: 'signal', to: 'w', payload: { candidate: e.candidate } }); };
       this.setupDataChannel(this.pc.createDataChannel('chess'));
       const offer = await this.pc.createOffer();
       await this.pc.setLocalDescription(offer);
-      return this.send({ t: 'signal', to: 'w', payload: { sdp: this.pc.localDescription } });
+      return this.sendDiscovery({ t: 'signal', to: 'w', payload: { sdp: this.pc.localDescription } });
     }
     if (!this.s.seat) return;
     const peer = (this.s.seat === 'w') ? 'b' : 'w';
     this.pc = new RTCPeerConnection({ iceServers });
-    this.pc.onicecandidate = e => { if (e.candidate) this.send({ t: 'signal', to: peer, payload: { candidate: e.candidate } }); };
+    this.pc.onicecandidate = e => { if (e.candidate) this.sendDiscovery({ t: 'signal', to: peer, payload: { candidate: e.candidate } }); };
     this.pc.ondatachannel = e => this.setupDataChannel(e.channel);
     if (this.s.seat === 'w') {
       this.setupDataChannel(this.pc.createDataChannel('chess'));
       const offer = await this.pc.createOffer();
       await this.pc.setLocalDescription(offer);
-      this.send({ t: 'signal', to: peer, payload: { sdp: this.pc.localDescription } });
+      this.sendDiscovery({ t: 'signal', to: peer, payload: { sdp: this.pc.localDescription } });
     }
   }
   setupDataChannel(dc) {
     this.dc = dc;
-    dc.onopen = () => { this.rtcOpen = true; this.s.emit('net', 'webrtc'); };
-    dc.onclose = () => { this.rtcOpen = false; if (this.ws?.readyState === 1) this.s.emit('net', 'online'); };
+    dc.onopen = () => { this.rtcOpen = true; this.closePlay(); this.s.emit('net', 'webrtc'); };
+    dc.onclose = () => { this.rtcOpen = false; this.connectPlay(); if (this.discoveryWs?.readyState === 1) this.s.emit('net', 'online'); };
     dc.onmessage = e => { try { this.msg(JSON.parse(e.data)).catch(() => this.badSignature()); } catch {} };
   }
   setupSpectatorChannel(key, dc) {
@@ -223,7 +275,7 @@ export class RemoteOpponent {
         if (sdp.type === 'offer') {
           const answer = await this.pc.createAnswer();
           await this.pc.setLocalDescription(answer);
-          this.send({ t: 'signal', to: m.from, payload: { sdp: this.pc.localDescription } });
+          this.sendDiscovery({ t: 'signal', to: m.from, payload: { sdp: this.pc.localDescription } });
         }
       }
       if (candidate) await this.pc.addIceCandidate(candidate);
@@ -234,7 +286,7 @@ export class RemoteOpponent {
     if (!p) {
       const iceServers = await this.ice();
       const pc = new RTCPeerConnection({ iceServers });
-      pc.onicecandidate = e => { if (e.candidate) this.send({ t: 'signal', to: m.from, payload: { candidate: e.candidate } }); };
+      pc.onicecandidate = e => { if (e.candidate) this.sendDiscovery({ t: 'signal', to: m.from, payload: { candidate: e.candidate } }); };
       pc.ondatachannel = e => this.setupSpectatorChannel(m.from, e.channel);
       p = { pc, dc: null, open: false };
       this.spectatorPeers.set(m.from, p);
@@ -244,7 +296,7 @@ export class RemoteOpponent {
       if (sdp.type === 'offer') {
         const answer = await p.pc.createAnswer();
         await p.pc.setLocalDescription(answer);
-        this.send({ t: 'signal', to: m.from, payload: { sdp: p.pc.localDescription } });
+        this.sendDiscovery({ t: 'signal', to: m.from, payload: { sdp: p.pc.localDescription } });
       }
     }
     if (candidate) await p.pc.addIceCandidate(candidate);
@@ -255,5 +307,5 @@ export class RemoteOpponent {
     for (const p of this.spectatorPeers.values()) { try { p.dc?.close(); } catch {} try { p.pc.close(); } catch {} }
     this.spectatorPeers.clear(); this.dc = null; this.pc = null; this.rtcOpen = false;
   }
-  dispose() { this.dead = true; clearTimeout(this.retry); this.closeWebRTC(); this.ws?.close(); }
+  dispose() { this.dead = true; clearTimeout(this.retryDiscovery); this.closeWebRTC(); try { this.discoveryWs?.close(); } catch {} try { this.playWs?.close(); } catch {} }
 }

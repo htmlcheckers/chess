@@ -196,7 +196,7 @@ export class RemoteOpponent {
   setupDataChannel(dc) {
     this.dc = dc;
     dc.onopen = () => { this.rtcOpen = true; this.s.emit('net', 'webrtc'); };
-    dc.onclose = () => { this.rtcOpen = false; };
+    dc.onclose = () => { this.rtcOpen = false; if (this.ws?.readyState === 1) this.s.emit('net', 'online'); };
     dc.onmessage = e => { try { this.msg(JSON.parse(e.data)).catch(() => this.badSignature()); } catch {} };
   }
   setupSpectatorChannel(key, dc) {

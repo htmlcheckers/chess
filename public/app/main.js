@@ -76,7 +76,9 @@ function render() {
   if (!out && st.drawOffer && st.drawOffer !== S.seat) txt += ` — ${name(st.drawOffer)} offered a draw.`;
   else if (!out && S.offerNext) txt += ' — Draw offer will accompany your next move.';
   $('#status').textContent = txt;
-  $('#net').textContent = S.mode === 'online' ? (net === 'online' ? 'Connected' : 'Reconnecting…') : '';
+  $('#net').textContent = S.mode === 'online'
+    ? (net === 'webrtc' ? 'Connected · WebRTC' : net === 'online' ? 'Connected · WebSocket' : 'Reconnecting…')
+    : '';
   $('#invite').hidden = S.mode !== 'online';
   $('#chat').hidden = S.mode !== 'online';
   if (S.mode === 'online') {

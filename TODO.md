@@ -43,4 +43,4 @@ and signed steps are built. Rules and auth have unit tests. Nothing has been run
 ## Tests and tooling
 - [ ] Durable Object integration tests (`@cloudflare/vitest-pool-workers`).
 - [ ] Browser end-to-end test for the two-player flow (Playwright).
-- [ ] CI (run `npm test` on push).
+- [x] CI (run `npm test` on push).

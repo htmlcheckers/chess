@@ -28,21 +28,41 @@ button:hover:not(:disabled){border-color:var(--hi)} button:disabled{opacity:.45;
 #chatLog{list-style:none;margin:0 0 8px;padding:8px;max-height:180px;overflow-y:auto;background:#222b36;border:1px solid #4b5a6b;border-radius:6px;font-size:.95rem}#chatLog:empty{display:none}#chatLog li{padding:2px 0;overflow-wrap:anywhere}#chatLog li strong{color:var(--hi)}#chatLog li.system{color:var(--mute);font-style:italic}#chatForm{margin:0}
 [hidden]{display:none!important}
 h2{font:600 1.2rem Palatino,Georgia,serif;margin:22px 0 0}#games,#myGames{list-style:none;padding:0;margin:0}#games li,#myGames li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #4b5a6b}#games span,#myGames span{color:var(--mute);margin-left:8px}#lobbyNote,#myGamesNote{color:var(--mute);margin:8px 0}
+.mode-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:20px 0}.mode-card{min-height:130px;text-align:left;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:20px}.mode-card strong{font-size:1.15rem}.mode-card span{color:var(--mute);font-size:.95rem}
 </style></head>
 <body><main>
 <h1>Chess</h1>
 <section id="menu">
-  <p>Play the computer, or create an online game and send the link to a friend.</p>
-  <div class="row"><button id="vsW">Play White vs computer</button><button id="vsB">Play Black vs computer</button></div>
-  <div class="row"><button id="create">Create private game</button><button id="resume" hidden>Resume last game</button></div>
-  <h2>Public games</h2>
-  <div class="row"><input id="name" maxlength="20" placeholder="Your name" aria-label="Your name"><button id="quick">Quick match</button><button id="pub">Open a public game</button></div>
+  <section id="modeChooser">
+    <p>Choose how you want to play.</p>
+    <div class="mode-cards">
+      <button id="chooseComputer" class="mode-card"><strong>Play computer</strong><span>Start a game against the computer.</span></button>
+      <button id="chooseOnline" class="mode-card"><strong>Play online</strong><span>Join a public game or open one for others.</span></button>
+    </div>
+  </section>
+  <section id="computerPanel" hidden>
+    <div class="row"><button class="backToModes">Back</button></div>
+    <h2>Play computer</h2>
+    <p>Choose your side to start a new game.</p>
+    <div class="row"><button id="vsW">Play as White</button><button id="vsB">Play as Black</button></div>
+    <h2>Your previous computer games</h2>
+    <p id="myComputerGamesNote" role="status">No previous computer games.</p>
+    <ul id="myComputerGames"></ul>
+  </section>
+  <section id="onlinePanel" hidden>
+    <div class="row"><button class="backToModes">Back</button></div>
+    <h2>Play online</h2>
+    <p>Choose a name, open a public game, or join one that is waiting.</p>
+    <div class="row"><input id="name" maxlength="20" placeholder="Your name" aria-label="Your name"><button id="quick">Quick match</button><button id="pub">Open a public game</button></div>
+    <p id="hostNote" role="status" hidden></p>
+    <h2>Public games</h2>
   <p id="lobbyNote"></p>
   <ul id="games"></ul>
   <h2>Your unfinished games</h2>
   <div class="row"><button id="refreshMyGames" type="button">Refresh games</button></div>
   <p id="myGamesNote" role="status">Loading your games…</p>
   <ul id="myGames"></ul>
+  </section>
 </section>
 <section id="game" hidden>
   <p id="net"></p>

@@ -7,6 +7,7 @@ and signed steps are built. Rules and auth have unit tests. Nothing has been run
 - [ ] Run `npm run dev` with two browsers: private invite, public listing, quick match, reconnect, resign.
 - [ ] Deploy to a test Worker and set `SESSION_SECRET` (`npx wrangler secret put SESSION_SECRET`).
 - [ ] Check the piece SVGs on the board at small sizes and on mobile.
+- [ ] WebRTC: two players reach `Connected · WebRTC`, kill the channel mid-game and confirm fallback to WebSocket, then a spectator in both modes.
 
 ## Rules
 - [x] Threefold repetition draw (needs position history in the state or log replay).
@@ -28,6 +29,9 @@ and signed steps are built. Rules and auth have unit tests. Nothing has been run
 - [x] Spectators (read-only sockets).
 - [x] Chat, with length and rate limits.
 - [x] Optional WebRTC path with WebSocket relay as the fallback.
+- [ ] RTC integration tests (two links plus a spectator; chat routing is unit-tested in `test/chat.js`).
+- [ ] Chat catch-up for spectators that join a link late (no chat history today).
+- [ ] Periodic `flushWs()` in RTC mode (for example every 10 moves) so the room log is not stale for long.
 - [ ] Rejoin flow for a finished game (view result and move list from a link).
 
 ## Computer opponent

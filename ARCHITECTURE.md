@@ -22,7 +22,7 @@ public/index.html        Markup and CSS.
 src/index.js             Worker router + GameRoom Durable Object.
 src/lobby.js             Lobby Durable Object (public listings, matchmaking).
 src/auth.js              Token issue/verify, step signature verify, per-socket rate limit.
-test/perft.js, auth.js   Rules perft tests, auth round-trip test. Run: npm test
+test/perft.js, auth.js, chat.js   Rules perft tests, auth round-trip test, chat routing test. Run: npm test
 ```
 
 ## Layering rules (do not break)
@@ -53,24 +53,36 @@ Local move: `main.js` tap -> `session.play(step)` -> `append` (validate+apply+pu
 `persist` to localStorage -> `opp.onLocalMove(step)` -> `opp.onTurnStart`.
 
 - **ComputerOpponent**: on its turn, picks a move (1-ply plus reply check, random tie-break) after a short delay and calls `session.append(step, side)`.
-- **RemoteOpponent**: signs the step, sends it over the room WebSocket, appends opponent steps from the server.
+- **RemoteOpponent**: signs the step, then sends it over the WebRTC data channel when the link is active, otherwise over the room WebSocket. Appends opponent steps from either path.
 
-Session state is `{ state, log }`. `state` is always `replay(log)`. `session.freeze(reason)` stops play on unrecoverable disagreement.
+Session state is `{ state, log, sigs }`. `state` is always `replay(log)`. `sigs[rev]` is the signature of step `rev` by the seat that played it. `session.freeze(reason)` stops play on unrecoverable disagreement.
 
 ## Opponent port
 Any opponent implements `onLocalMove(step)`, `onTurnStart(session)`, `dispose()`. New opponent kinds plug in here without touching the session or UI.
 
-## Room protocol (WebSocket `/api/room/:id/ws?token=...`)
-Client -> server: `{t:'step', rev, step, sig}`, `{t:'sync'}`.
-Server -> client: `{t:'hello', seat, log, peers}`, `{t:'step', rev, step, by, sig}`, `{t:'peers', n}`, `{t:'err', error}`.
-- `rev` = number of steps before this one (index in the log). Server accepts only `rev === log.length`.
-- A resend of an already-applied step is idempotent (re-acked); a different step at that rev is `conflict`.
-- Seats: first verified identity gets `w`, second `b`, later connections get `seat:null` (full). Same identity reconnects to its seat.
-- On `hello` the client reconciles its local log with the server log:
+## Transport (WebRTC first, WebSocket fallback)
+- **One WebSocket per client, always open.** It carries signalling, presence, `hello`/`sync`, and moves and chat only while no WebRTC link is active.
+- **WebRTC link between the players.** White offers, Black answers (Black asks with `{want:true}` if it has no link). Each signalling attempt has a `gen` id; stale offers, answers and candidates are ignored, and candidates are queued until the remote description is set.
+- **A link is active only after both `ready{len}` messages** (each side sent and received one). Active links run a ping/pong heartbeat and each step must be acked within 4 s. Any failure closes the link, the player falls back to the WebSocket and pushes the unsent steps (`flushWs`). Retries use exponential backoff.
+- **Players report `transport` (`rtc` | `ws`) to the room.** The room mode is `rtc` only if both seats report `rtc`. It is included in `hello` and broadcast on change.
+- **Spectators follow the room mode.** In `ws` mode they use the WebSocket for everything. In `rtc` mode they open a data channel to a **randomly chosen player** (the relay; if that link fails they try the other player next). The relay sends the missing tail, relays every new step, and forwards chat both ways. When the room flips back to `ws` they close the channel and `sync`. Both players accept spectator offers (max 8 relay links each).
+- **Chat follows the same rule as moves.** With an active link it goes over the data channel (`{t:'chat',text,by}`), with a local echo because the server does not echo it. Without one it goes over the WebSocket and the room broadcasts it. Players forward chat to the other player and to their own spectators, never back to its origin, so there are no loops. The sender is derived from the link, never trusted from the message (`by` is only honoured for `spectator` and for relay-to-spectator delivery). Limits are enforced by the receiver: 200 characters, 5 messages / 10 s per spectator link, 15 / 10 s per player link. Chat is best-effort: no ack, no history, and a spectator still on the WebSocket during link setup misses channel chat.
+- **The room log only advances in WebSocket mode.** In RTC mode it is deliberately stale; it is caught up when the link drops and when the game ends.
+- Data channels accept only `step`, `steps`, `ready`, `ack`, `ping`, `pong`, `need`, `chat`. Only a bad signature freezes the game; other errors are logged.
+
+## Room protocol (WebSocket `/api/room/:id/ws?token=...[&watch=1]`)
+Client -> server: `steps{from,steps,sigs}`, `sync`, `transport{mode}`, `signal{to,payload}`, `chat{text}`.
+Server -> client: `hello{seat,log,sigs,pubs,peers,transport}`, `step{rev,step,by,sig}`, `stored{len}`, `peers{n}`, `peer{seat,pub}`, `transport{mode}`, `signal{from,payload}`, `chat`, `chatErr`, `err{error}`.
+- `from` = index of the first step in a batch (max 25 per message). The server accepts a step only at `rev === log.length`.
+- A resend of an already-applied step is idempotent; a different step at that rev is `conflict`; a gap is `ahead`.
+- A step is accepted from **either seated player** if it is legal for the side to move and the signature matches that side's seat key. This lets a player push the other's signed steps after a fallback.
+- Seats: first verified identity gets `w`, second `b`, later connections get `seat:null` (full). Same identity reconnects to its seat. Spectators connect with `watch=1` and are read-only.
+- On `hello` the client verifies the room log and reconciles with its local log:
   `continue` | `push` (send local tail) | `server` (replay server log) | `conflict` (freeze).
 - Room storage key `room`: `{ seats:{w:{pid,pub},b:{...}}, log:[steps], sigs:[...] }`.
-  Limits: 1000 steps, 2048-byte messages, 24 h retention (alarm deletes the room).
-- The room is authoritative: it replays the whole log through the core on each step.
+  Limits: 1000 steps, 8192-byte messages, 24 h retention (alarm deletes the room).
+- Rate limits per socket: 30 messages / 10 s, signalling 120 / 10 s (separate bucket), chat 5 / 10 s (WebSocket fallback path only).
+- The room is authoritative: it replays the whole log through the core on each batch. Storage-touching handlers are serialised with `locked()`.
 
 ## Lobby protocol (WebSocket `/api/lobby/ws?token=...`)
 Client -> server: `publish{id,name}`, `withdraw{id}`, `claim{id}`, `quick{id?}`.
@@ -82,17 +94,17 @@ Server -> client: `list{listings}`, `add{l}`, `del{id}`, `match{id}`, `gone{id}`
 - Storage key `l`: `id -> {id,name,owner(pid),created,exp}`.
 
 ## Identity and signatures
-- Browser makes an ECDSA P-256 key (stored in localStorage `chess:key`), posts the public key to `POST /api/session`, receives `body.sig` (HMAC-SHA256 with `SESSION_SECRET`), valid 1 h. Body = `{pid,pub,exp}`; `pid` = first 22 chars of base64url SHA-256 of `x.y`.
+- Browser makes an ECDSA P-256 key (stored in localStorage `chess:key`), posts the public key to `POST /api/session`, receives a token (HMAC-SHA256 with `SESSION_SECRET`), valid 15 min. Body = `{pid,pub,exp}`; `pid` = first 22 chars of base64url SHA-256 of `x.y`.
 - Both WebSockets require a valid token in the query string.
-- Every step is signed over `"<roomId>:<rev>:<serialize(step)>"`; the room verifies against the seat's stored public key. Signatures are stored beside the log.
+- Every step is signed over `"<roomId>:<rev>:<serialize(step)>"`; the room verifies against the seat's stored public key. Signatures are stored beside the log. Clients verify every incoming step and history against the seat public keys from `hello.pubs` / `peer`, including spectators.
 - `SESSION_SECRET` must be set (`wrangler secret put`); code throws if missing. Never hard-code it.
 
 ## Client storage keys
-`chess:game:<id>` (record `{v,mode,seat,log,updated}`), `chess:last`, `chess:key`, `chess:name`.
+`chess:game:<id>` (record `{v,mode,seat,log,sigs,updated}`, written by players only, never by spectators), `chess:last`, `chess:key`, `chess:name`.
 
 ## Conventions
 - Plain JS ES modules, 2-space indent, no dependencies besides `wrangler`. Keep it that way unless asked.
-- Durable Objects use hibernation (`ctx.acceptWebSocket`). Do not keep game or lobby state only in memory; the only in-memory state allowed is rate-limit buckets.
+- Durable Objects use hibernation (`ctx.acceptWebSocket`). Do not keep game or lobby state only in memory; the only in-memory state allowed is rate-limit buckets and the `locked()` queue.
 - Sanitize everything from the network. The room rebuilds the step object from known fields instead of storing the client object.
 - UI text is English. Colours and layout live in `index.html` CSS variables.
 - Piece art: replace files in `public/img/` (same names `wK.svg`...), or edit `src` in `pieces.js`.
@@ -108,7 +120,7 @@ Server -> client: `list{listings}`, `add{l}`, `del{id}`, `match{id}`, `gone{id}`
 | Screen, input, styling | `main.js`, `index.html` |
 
 ## Deviations from MULTIPLAYER_ARCHITECTURE.md
-- Transport is a WebSocket relay through the room DO; no WebRTC, gossip mesh, or encrypted signalling.
+- Transport is WebRTC between the players with the room Durable Object as signalling server and WebSocket fallback relay. No gossip mesh or encrypted signalling.
 - No server-signed certificate separate from the token: the signed token carries the public key.
 - Lobby is one DO instance (`idFromName('main')`), no sharding, no ratings yet.
 - Only chess is implemented. `src/index.js` imports `chess` directly; a game registry

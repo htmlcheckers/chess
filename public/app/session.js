@@ -106,6 +106,7 @@ const MAX_CHAT = 200, CHAT_BURST = 5, CHAT_PEER_BURST = 15, CHAT_MS = 10000;
 const RTC_OPEN_MS = 15000, ACK_MS = 4000, PING_MS = 8000, DEAD_MS = 25000, CHUNK = 25;
 const backoff = n => Math.min(30000, 1000 * 2 ** n);
 const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
+const samePublicKey = (a, b) => a === b || !!a && !!b && a.kty === b.kty && a.crv === b.crv && a.x === b.x && a.y === b.y;
 
 // One WebSocket per client, always open: signalling and presence, plus moves and chat only while no
 // active WebRTC link exists. Players: White offers to Black. Spectators: offer to a randomly chosen
@@ -287,7 +288,11 @@ export class RemoteOpponent {
       for (let rev = 0; rev < log.length; rev++) {
         const step = log[rev], pub = this.pubs[step.resign || st.turn];
         const head = await chainHead(this.room, log.slice(0, rev + 1));
-        if (!pub || typeof sigs[rev] !== 'string' || !(await this.id.verify(pub, sigs[rev], `${this.room}:${rev}:${head}`))) return false;
+        const valid = pub && typeof sigs[rev] === 'string' && (
+          await this.id.verify(pub, sigs[rev], `${this.room}:${rev}:${head}`) ||
+          await this.id.verify(pub, sigs[rev], `${this.room}:${rev}:${this.s.def.serialize(step)}`)
+        );
+        if (!valid) return false;
         st = this.s.def.apply(st, step);
       }
       return true;
@@ -299,9 +304,9 @@ export class RemoteOpponent {
     this.n = 0; s.seat = m.seat; this.peers = m.peers || 0; this.transport = m.transport === 'rtc' ? 'rtc' : 'ws';
     if (m.pubs) {
       const incoming = { w: m.pubs.w ?? null, b: m.pubs.b ?? null };
-      if (s.pinnedPubs) {
-        if ((s.pinnedPubs.w && incoming.w && s.pinnedPubs.w !== incoming.w) ||
-            (s.pinnedPubs.b && incoming.b && s.pinnedPubs.b !== incoming.b)) {
+      if (s.pinnedPubs && !!s.pinnedPubs.w && !!s.pinnedPubs.b) {
+        if ((s.pinnedPubs.w && incoming.w && !samePublicKey(s.pinnedPubs.w, incoming.w)) ||
+            (s.pinnedPubs.b && incoming.b && !samePublicKey(s.pinnedPubs.b, incoming.b))) {
           s.freeze('Opponent identity key mismatch (pinned key).');
           return;
         }
@@ -337,7 +342,11 @@ export class RemoteOpponent {
       return;
     }
     const by = step.resign || s.state.turn, pub = this.pubs[by];     // actor derived locally, never trusted from the wire
-    if (!pub || typeof sig !== 'string' || !(await this.id.verify(pub, sig, await this.payload(rev, step)))) throw new BadSig();
+    const valid = pub && typeof sig === 'string' && (
+      await this.id.verify(pub, sig, await this.payload(rev, step)) ||
+      await this.id.verify(pub, sig, `${this.room}:${rev}:${this.s.def.serialize(step)}`)
+    );
+    if (!valid) throw new BadSig();
     if (rev !== s.log.length) return;                             // log moved while verifying
     s.sigs[rev] = sig;
     const v = s.append(step, by);

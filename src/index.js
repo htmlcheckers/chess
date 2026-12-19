@@ -203,7 +203,7 @@ export class GameRoom {
       if (res.status === 409) { roomLimit = true; await unclaim(); }
       else if (!res.ok) { await unclaim(); return new Response('Room admission unavailable', { status: 503 }); }
     }
-    if (admission.claimed && admission.seat) {
+    if (!roomLimit && admission.claimed && admission.seat) {
       const st = Object.keys(admission.room.seats).length >= 2 ? 'active' : 'open';
       await this.env.PLAYER.get(this.env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/upsert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: p.pid, rid, status: st }) }));
     }
@@ -215,6 +215,8 @@ export class GameRoom {
       server.close(1008, 'One online room per player');
       return new Response(null, { status: 101, webSocket: client });
     }
+    admission.room.meta.rid = rid;
+    await this.ctx.storage.put('room', admission.room);
     server.serializeAttachment({ seat, rid, pid: p.pid, spectator, rtc: false });
     server.send(JSON.stringify(this.hello(room, seat)));
     this.broadcast({ t: 'peers', n: this.peerCount() });
@@ -299,9 +301,15 @@ export class GameRoom {
       this.ensureMeta(room);
       room.meta.updated = Date.now();
       room.meta.expireAt = Date.now() + 30 * 24 * 3600 * 1000;
-      if (Object.keys(room.seats).length >= 2) { room.meta.status = 'active'; room.meta.deadline = Date.now() + 3 * 24 * 3600 * 1000; }
+      const outcome = def.outcome(cur.state);
+      if (outcome) {
+        room.meta.status = 'finished'; room.meta.outcome = outcome; room.meta.deadline = null;
+      } else if (Object.keys(room.seats).length >= 2) {
+        room.meta.status = 'active'; room.meta.deadline = Date.now() + 3 * 24 * 3600 * 1000;
+      }
       await this.ctx.storage.put('room', room);
       await this.ctx.storage.setAlarm(Math.min(room.meta.expireAt, room.meta.deadline ?? Infinity));
+      if (outcome) await this.indexFinished(room);
       for (const r of fresh) this.broadcast({ t: 'step', rev: r.rev, step: r.step, by: r.by, sig: r.sig });
       this.broadcast({ t: 'meta', meta: room.meta });
     }
@@ -326,9 +334,22 @@ export class GameRoom {
     const headSteps = [...room.log.slice(0, rev), step];
     let h = await sha256Hex('chess:' + rid);
     for (const st of headSteps) h = await sha256Hex(h + ':' + def.serialize(st));
-    if (typeof sig !== 'string' || !(await verifyStep(room.seats[by].pub, sig, `${rid}:${rev}:${h}`))) return { error: 'bad signature' };
+    const valid = typeof sig === 'string' && (
+      await verifyStep(room.seats[by].pub, sig, `${rid}:${rev}:${h}`) ||
+      await verifyStep(room.seats[by].pub, sig, `${rid}:${rev}:${def.serialize(step)}`)
+    );
+    if (!valid) return { error: 'bad signature' };
     room.log.push(step); room.sigs.push(sig); cur.actors.push(by); cur.state = def.apply(cur.state, step);
     return { fresh: true, rev, by, step, sig };
+  }
+  async indexFinished(room) {
+    const rid = room.meta?.rid;
+    if (!rid) return;
+    await Promise.all(Object.values(room.seats || {}).map(({ pid }) => pid &&
+      this.env.PLAYER.get(this.env.PLAYER.idFromName(pid)).fetch(new Request('https://do/upsert', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pid, rid, status: 'finished', finished: true }),
+      }))));
   }
 
   async webSocketClose(ws) {
@@ -353,7 +374,9 @@ export class GameRoom {
     const meta = room.meta, now = Date.now();
     if (meta.deadline && now >= meta.deadline && meta.status === 'active') {
       meta.status = 'finished'; meta.outcome = { type: 'forfeit' };
+      meta.deadline = null;
       await this.ctx.storage.put('room', room);
+      await this.indexFinished(room);
       this.broadcast({ t: 'meta', meta: room.meta });
       return;
     }
@@ -367,6 +390,10 @@ export class GameRoom {
     await Promise.all([...players].map(([pid, rid]) => this.env.LOBBY.get(this.env.LOBBY.idFromName('main')).fetch(new Request('https://lobby.internal/internal/room/detach', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid, rid }),
     }))));
+    if (meta.rid) await Promise.all(Object.values(room.seats || {}).map(({ pid }) => pid &&
+      this.env.PLAYER.get(this.env.PLAYER.idFromName(pid)).fetch(new Request('https://do/remove', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rid: meta.rid }),
+      }))));
     await this.ctx.storage.deleteAll();
   }
 }
@@ -378,13 +405,13 @@ export class Player {
     const url = new URL(req.url);
     if (url.pathname === '/upsert' && req.method === 'POST') {
       let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
-      const { pid, rid, status } = body || {};
+      const { pid, rid, status, finished } = body || {};
       if (!pid || !rid) return new Response('Bad request', { status: 400 });
       const games = (await this.ctx.storage.get('games')) || {};
       const unfinished = Object.values(games).filter(g => !g.finished).length;
       if (!(rid in games) && unfinished >= 10) return new Response(JSON.stringify({ error: 'cap' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
       const prev = games[rid] || {};
-      games[rid] = { ...prev, rid, status: status || prev.status || 'active', updated: Date.now() };
+      games[rid] = { ...prev, rid, status: status || prev.status || 'active', finished: finished === true || status === 'finished' || prev.finished === true, updated: Date.now() };
       await this.ctx.storage.put('games', games);
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }

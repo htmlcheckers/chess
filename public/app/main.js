@@ -50,7 +50,7 @@ function resume() {
   if (!s.restore()) return;
   s.opp = new ComputerOpponent(s.seat === 'w' ? 'b' : 'w'); open(s); s.opp.onTurnStart(s);
 }
-function leave() { stopQuick(); lobby.withdraw(); S?.opp?.dispose(); S = null; history.replaceState(null, '', location.pathname); $('#game').hidden = true; $('#menu').hidden = false; $('#resume').hidden = !localStorage.getItem('chess:last'); }
+function leave() { stopQuick(); lobby.withdraw(); S?.opp?.dispose(); S = null; history.replaceState(null, '', location.pathname); $('#game').hidden = true; $('#menu').hidden = false; $('#resume').hidden = !localStorage.getItem('chess:last'); refreshMyGames(); }
 
 function render() {
   if (!S) return;
@@ -156,6 +156,7 @@ $('#board').addEventListener('dragend', () => { dragFrom = null; });
 $('#vsW').onclick = () => playComputer('w'); $('#vsB').onclick = () => playComputer('b');
 $('#create').onclick = () => playOnline(rnd(12));
 $('#resume').onclick = resume; $('#leave').onclick = leave;
+$('#refreshMyGames').onclick = refreshMyGames;
 $('#resign').onclick = () => S.play({ resign: S.seat }); 
 $('#offerDraw').onclick = () => S.toggleDrawOffer();
 $('#acceptDraw').onclick = () => S.play({ acceptDraw: true });
@@ -185,12 +186,40 @@ function renderGames() {
     li.append(who, b); ul.append(li);
   }
 }
+function renderMyGames(games = []) {
+  const ul = $('#myGames'); ul.replaceChildren();
+  for (const game of games) {
+    const li = document.createElement('li'), info = document.createElement('div');
+    const title = document.createElement('strong'); title.textContent = `Game ${game.rid}`;
+    const updated = document.createElement('span'); updated.textContent = game.updated ? `Updated ${new Date(game.updated).toLocaleString()}` : '';
+    info.append(title, updated);
+    const button = document.createElement('button'); button.textContent = 'Open'; button.onclick = () => playOnline(game.rid);
+    li.append(info, button); ul.append(li);
+  }
+  $('#myGamesNote').textContent = games.length ? '' : 'No unfinished games.';
+}
+async function refreshMyGames() {
+  const note = $('#myGamesNote');
+  if (!note) return;
+  note.textContent = 'Loading your games…';
+  try {
+    const token = await identity.token();
+    const response = await fetch('/api/me/games', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+    if (!response.ok) throw new Error(`games ${response.status}`);
+    const { games = [] } = await response.json();
+    const open = games.filter(game => !game.finished && game.status !== 'finished').sort((a, b) => (b.updated || 0) - (a.updated || 0));
+    renderMyGames(open);
+  } catch (e) {
+    note.textContent = 'Could not load your games. Try refreshing.';
+    console.warn('chess: game list unavailable', e);
+  }
+}
 function host(label) {
   const id = rnd(12); playOnline(id); lobby.publish(id, label); return id;
 }
 $('#pub').onclick = () => host(myName());
 $('#quick').onclick = () => lobby.quick();
-lobby.on('list', renderGames); lobby.on('net', renderGames);
+lobby.on('list', renderGames); lobby.on('net', () => { renderGames(); if (lobby.online) refreshMyGames(); });
 lobby.on('match', id => { stopQuick(); lobby.withdraw(); playOnline(id); });
 lobby.on('gone', () => { $('#lobbyNote').textContent = 'That game was just taken.'; });
 lobby.on('none', () => {                       // nobody waiting: open a room and keep looking
@@ -199,6 +228,7 @@ lobby.on('none', () => {                       // nobody waiting: open a room an
   quickTimer = setInterval(() => lobby.quick(), 4000);
 });
 lobby.connect();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshMyGames(); });
 const exp=document.createElement('button'); exp.textContent='Export PGN'; exp.style.marginLeft='8px';
 exp.onclick=()=>{ const moves=S.log.map((st,i)=> (i%2===0? (i/2+1)+'. ' : '') + (st.san||st.lan||'')).join(' '); const blob=new Blob([`[Event "Chess"]
 

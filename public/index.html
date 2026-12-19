@@ -27,7 +27,7 @@ button:hover:not(:disabled){border-color:var(--hi)} button:disabled{opacity:.45;
 #name,#link,#watchLink,#chatInput{flex:1;min-width:0;padding:10px;border-radius:6px;border:1px solid #4b5a6b;background:#222b36;color:var(--ink);font:inherit}
 #chatLog{list-style:none;margin:0 0 8px;padding:8px;max-height:180px;overflow-y:auto;background:#222b36;border:1px solid #4b5a6b;border-radius:6px;font-size:.95rem}#chatLog:empty{display:none}#chatLog li{padding:2px 0;overflow-wrap:anywhere}#chatLog li strong{color:var(--hi)}#chatLog li.system{color:var(--mute);font-style:italic}#chatForm{margin:0}
 [hidden]{display:none!important}
-h2{font:600 1.2rem Palatino,Georgia,serif;margin:22px 0 0}#games{list-style:none;padding:0;margin:0}#games li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #4b5a6b}#games span{color:var(--mute);margin-left:8px}#lobbyNote{color:var(--mute);margin:8px 0}
+h2{font:600 1.2rem Palatino,Georgia,serif;margin:22px 0 0}#games,#myGames{list-style:none;padding:0;margin:0}#games li,#myGames li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #4b5a6b}#games span,#myGames span{color:var(--mute);margin-left:8px}#lobbyNote,#myGamesNote{color:var(--mute);margin:8px 0}
 </style></head>
 <body><main>
 <h1>Chess</h1>
@@ -39,6 +39,10 @@ h2{font:600 1.2rem Palatino,Georgia,serif;margin:22px 0 0}#games{list-style:none
   <div class="row"><input id="name" maxlength="20" placeholder="Your name" aria-label="Your name"><button id="quick">Quick match</button><button id="pub">Open a public game</button></div>
   <p id="lobbyNote"></p>
   <ul id="games"></ul>
+  <h2>Your unfinished games</h2>
+  <div class="row"><button id="refreshMyGames" type="button">Refresh games</button></div>
+  <p id="myGamesNote" role="status">Loading your games…</p>
+  <ul id="myGames"></ul>
 </section>
 <section id="game" hidden>
   <p id="net"></p>

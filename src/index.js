@@ -192,7 +192,7 @@ export class GameRoom {
     }
     if (admission.claimed && admission.seat) {
       const st = Object.keys(admission.room.seats).length >= 2 ? 'active' : 'open';
-      await env.PLAYER.get(env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/upsert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: p.pid, rid, status: st }) }));
+      await this.env.PLAYER.get(this.env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/upsert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: p.pid, rid, status: st }) }));
     }
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);

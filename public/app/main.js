@@ -76,7 +76,8 @@ function render() {
   else if (out) txt = out.winner ? `${name(out.winner)} wins by ${out.reason}` : `Draw by ${out.reason}`;
   else if (S.spectator) txt = 'Watching this game.';
   else if (S.mode === 'online' && net === 'online' && !S.seat) txt = 'This room is full.';
-  else if (S.mode === 'online' && peers < 2) txt = 'Waiting for your opponent. Share the link below.';
+  else if (S.mode === 'online' && peers < 2 && (S.log?.length || 0) === 0) txt = 'Waiting for your opponent. Share the link below.';
+  else if (S.mode === 'online' && peers < 2) txt = 'Opponent is away. Moves sync when they return.';
   else txt = `${name(st.turn)} to move${king >= 0 ? ', in check' : ''}${S.seat && st.turn === S.seat ? ' (you)' : ''}`;
   if (!out && st.drawOffer && st.drawOffer !== S.seat) txt += ` — ${name(st.drawOffer)} offered a draw.`;
   else if (!out && S.offerNext) txt += ' — Draw offer will accompany your next move.';

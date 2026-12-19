@@ -60,6 +60,33 @@ export default {
       const s = await issue(env, body?.pub);
       return s ? Response.json(s) : new Response('Bad key', { status: 400 });
     }
+    if (path === '/api/rooms' && req.method === 'POST') {
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      const p = token ? await verifyToken(env, token) : null;
+      if (!p) return new Response('Unauthorized', { status: 401 });
+      const rid = Array.from(crypto.getRandomValues(new Uint8Array(6)), b => (b % 36).toString(36)).join('');
+      const id = env.GAME_ROOM.idFromName(rid);
+      const init = await env.GAME_ROOM.get(id).fetch(new Request('https://do/internal/init', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pid: p.pid, pub: p.pub, name: body?.name, offer: body?.offer }),
+      }));
+      if (!init.ok) return new Response('Init failed', { status: 500 });
+      return Response.json({ rid });
+    }
+    const rm = path.match(/^\/api\/rooms\/([a-z0-9]+)\/restore$/);
+    if (rm && req.method === 'POST') {
+      if (!ID.test(rm[1])) return new Response('Not found', { status: 404 });
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      const p = await verifyToken(env, token);
+      if (!p) return new Response('Unauthorized', { status: 401 });
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const res = await env.GAME_ROOM.get(env.GAME_ROOM.idFromName(rm[1])).fetch(new Request('https://do/internal/restore', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...body, pid: p.pid, pub: p.pub }),
+      }));
+      return new Response(await res.text(), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+    }
     if (path === '/api/lobby/ws') return env.LOBBY.get(env.LOBBY.idFromName('main')).fetch(req);
     const m = path.match(/^\/api\/room\/([a-z0-9]+)\/ws$/);
     if (!m || !ID.test(m[1])) return new Response('Not found', { status: 404 });
@@ -70,10 +97,22 @@ export default {
 export class GameRoom {
   constructor(ctx, env) { this.ctx = ctx; this.env = env; this.mx = Promise.resolve(); }
   async load() { return (await this.ctx.storage.get('room')) ?? { seats: {}, log: [], sigs: [] }; }
+  ensureMeta(room) {
+    if (room.meta) return room.meta;
+    const seats = Object.keys(room.seats || {}).length;
+    const status = seats >= 2 ? 'active' : 'open';
+    const now = Date.now();
+    const expireAt = now + (status === 'open' ? 24 * 3600 * 1000 : 30 * 24 * 3600 * 1000);
+    room.meta = { v: 2, status, cfg: { mode: 'live' }, genesis: null, created: now, updated: now, expireAt,
+      acks: { w: { len: 0, head: null }, b: { len: 0, head: null } },
+      lastSeen: { w: null, b: null }, deadline: null, names: {} };
+    return room.meta;
+  }
   locked(fn) { const run = this.mx.then(fn); this.mx = run.catch(() => {}); return run; }   // storage + crypto awaits interleave otherwise
   pubs(room) { return { w: room.seats.w?.pub ?? null, b: room.seats.b?.pub ?? null }; }
   hello(room, seat, extra = {}) {
-    return { t: 'hello', seat, log: room.log, sigs: room.sigs, pubs: this.pubs(room), peers: this.peerCount(), transport: this.transportMode(), ...extra };
+    this.ensureMeta(room);
+    return { t: 'hello', seat, log: room.log, sigs: room.sigs, pubs: this.pubs(room), peers: this.peerCount(), transport: this.transportMode(), meta: room.meta, ...extra };
   }
   // 'rtc' only when both seats have a socket reporting an open, confirmed data channel.
   transportMode(exclude = null) {
@@ -86,19 +125,45 @@ export class GameRoom {
     return on.w && on.b ? 'rtc' : 'ws';
   }
   async fetch(req) {
-    if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
-    const url = new URL(req.url), p = await verifyToken(this.env, url.searchParams.get('token'));
+    const url = new URL(req.url);
+    if (req.headers.get('Upgrade') !== 'websocket') {
+      if (url.pathname === '/internal/init' && req.method === 'POST') {
+        let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+        const room = await this.load();
+        this.ensureMeta(room);
+        if (body?.name) room.meta.names = room.meta.names || {};
+        await this.ctx.storage.put('room', room);
+        await this.ctx.storage.setAlarm(Math.min(room.meta.expireAt, room.meta.deadline ?? Infinity));
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.pathname === '/internal/restore' && req.method === 'POST') {
+        let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+        const existing = await this.ctx.storage.get('room');
+        if (existing && existing.meta) return new Response(JSON.stringify({ error: 'exists' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+        const room = { seats: {}, log: Array.isArray(body?.log) ? body.log : [], sigs: Array.isArray(body?.sigs) ? body.sigs : [], meta: null };
+        this.ensureMeta(room);
+        room.meta.status = Object.keys(room.seats).length >= 2 ? 'active' : (room.log.length ? 'active' : 'open');
+        await this.ctx.storage.put('room', room);
+        await this.ctx.storage.setAlarm(Math.min(room.meta.expireAt, room.meta.deadline ?? Infinity));
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('Expected WebSocket', { status: 426 });
+    }
+    const p = await verifyToken(this.env, url.searchParams.get('token'));
     if (!p) return new Response('Unauthorized', { status: 401 });
     const spectator = url.searchParams.get('watch') === '1';
     const admission = spectator ? { room: await this.load(), seat: null, claimed: false } : await this.ctx.storage.transaction(async tx => {
       const room = (await tx.get('room')) ?? { seats: {}, log: [], sigs: [] };
+      this.ensureMeta(room);
       let seat = ['w', 'b'].find(s => room.seats[s]?.pid === p.pid) ?? null, claimed = false;
       if (!seat) {
         seat = ['w', 'b'].find(s => !room.seats[s]) ?? null;
-        if (seat) { room.seats[seat] = { pid: p.pid, pub: p.pub }; await tx.put('room', room); claimed = true; }
+        if (seat) { room.seats[seat] = { pid: p.pid, pub: p.pub }; claimed = true; }
       }
+      await tx.put('room', room);
       return { room, seat, claimed };
     });
+    this.ensureMeta(admission.room);
     const { room, seat } = admission;
     const unclaim = async () => {
       if (!admission.claimed) return;
@@ -129,7 +194,7 @@ export class GameRoom {
     server.send(JSON.stringify(this.hello(room, seat)));
     this.broadcast({ t: 'peers', n: this.peerCount() });
     if (seat) this.broadcast({ t: 'peer', seat, pub: p.pub });
-    await this.ctx.storage.setAlarm(Date.now() + RETENTION_MS);
+    const _m = admission.room.meta; await this.ctx.storage.setAlarm(Math.min(_m.expireAt, _m.deadline ?? Infinity));
     return new Response(null, { status: 101, webSocket: client });
   }
   peerCount(exclude = null) {
@@ -182,6 +247,14 @@ export class GameRoom {
       return this.broadcast({ t: 'chat', by: seat || (spectator ? 'spectator' : null), text, at: Date.now() });
     }
     if (m.t === 'sync') return this.locked(async () => send(this.hello(await this.load(), seat)));
+    if (m.t === 'ack') return this.locked(async () => {
+      if (!seat) return;
+      const room = await this.load(); this.ensureMeta(room);
+      if (Number.isInteger(m.len) && m.len >= 0) room.meta.acks[seat] = { len: m.len, head: typeof m.head === 'string' ? m.head : null };
+      await this.ctx.storage.put('room', room);
+      this.broadcast({ t: 'meta', meta: room.meta });
+      return;
+    });
     if (m.t === 'steps') return this.locked(() => this.onSteps(a, m, send));
   }
 
@@ -198,9 +271,14 @@ export class GameRoom {
       if (r.fresh) fresh.push(r);
     }
     if (fresh.length) {
+      this.ensureMeta(room);
+      room.meta.updated = Date.now();
+      room.meta.expireAt = Date.now() + 30 * 24 * 3600 * 1000;
+      if (Object.keys(room.seats).length >= 2) room.meta.status = 'active';
       await this.ctx.storage.put('room', room);
-      await this.ctx.storage.setAlarm(Date.now() + RETENTION_MS);
+      await this.ctx.storage.setAlarm(Math.min(room.meta.expireAt, room.meta.deadline ?? Infinity));
       for (const r of fresh) this.broadcast({ t: 'step', rev: r.rev, step: r.step, by: r.by, sig: r.sig });
+      this.broadcast({ t: 'meta', meta: room.meta });
     }
     send(error ? { t: 'err', error } : { t: 'stored', len: room.log.length });
   }
@@ -234,12 +312,21 @@ export class GameRoom {
     this.broadcast({ t: 'peers', n: this.peerCount(ws) });
     if (before !== after) this.broadcast({ t: 'transport', mode: after });
     if (pid && !this.ctx.getWebSockets().some(w => w !== ws && w.deserializeAttachment().pid === pid)) {
+      await this.ctx.storage.transaction(async tx => {
+        const room = (await tx.get('room')) ?? { seats: {}, log: [], sigs: [] };
+        this.ensureMeta(room);
+        if (seat) room.meta.lastSeen[seat] = Date.now();
+        await tx.put('room', room);
+      });
       await this.env.LOBBY.get(this.env.LOBBY.idFromName('main')).fetch(new Request('https://lobby.internal/internal/room/detach', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid, rid }),
       }));
     }
   }
   async alarm() {
+    const room = await this.load(); this.ensureMeta(room);
+    const meta = room.meta, now = Date.now();
+    if (now < meta.expireAt) { await this.ctx.storage.setAlarm(Math.min(meta.expireAt, meta.deadline ?? Infinity)); return; }
     const sockets = this.ctx.getWebSockets(), players = new Map();
     for (const ws of sockets) {
       const { pid, rid } = ws.deserializeAttachment();

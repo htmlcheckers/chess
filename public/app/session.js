@@ -23,7 +23,7 @@ export const store = {
 
 export class GameSession {
   constructor({ id, seat = null, mode, def = chess }) {
-    Object.assign(this, { id, seat, mode, def, log: [], sigs: [], frozen: null, opp: null, ls: {}, offerNext: false });
+    Object.assign(this, { id, seat, mode, def, log: [], sigs: [], frozen: null, opp: null, ls: {}, offerNext: false, pinnedPubs: null });
     this.state = def.initial();
   }
   on(e, f) { (this.ls[e] ??= []).push(f); }
@@ -31,7 +31,7 @@ export class GameSession {
   freeze(reason) { this.frozen = reason; this.emit('freeze', reason); }
   restore() {
     const r = store.load(this.id);
-    if (r) { this.seat ??= r.seat; this.sigs = Array.isArray(r.sigs) ? r.sigs : []; this.replay(r.log); }
+    if (r) { this.seat ??= r.seat; this.sigs = Array.isArray(r.sigs) ? r.sigs : []; this.pinnedPubs = r.pubs || null; this.replay(r.log); }
     return !!r;
   }
   replay(steps) {
@@ -41,7 +41,7 @@ export class GameSession {
   }
   persist() {
     if (this.spectator) return true;  // never overwrite a player's record
-    return store.save(this.id, { mode: this.mode, seat: this.seat, log: this.log, sigs: this.sigs });
+    return store.save(this.id, { mode: this.mode, seat: this.seat, log: this.log, sigs: this.sigs, pubs: this.pinnedPubs });
   }
   // Validate, apply, checkpoint locally. Used for local, computer and remote steps alike.
   append(step, actor = step.resign || this.state.turn) {
@@ -293,7 +293,19 @@ export class RemoteOpponent {
     const s = this.s;
     if (m.error === 'room_limit') { s.freeze('You can join only one online game at a time.'); return this.dispose(); }
     this.n = 0; s.seat = m.seat; this.peers = m.peers || 0; this.transport = m.transport === 'rtc' ? 'rtc' : 'ws';
-    if (m.pubs) this.pubs = { w: m.pubs.w ?? null, b: m.pubs.b ?? null };
+    if (m.pubs) {
+      const incoming = { w: m.pubs.w ?? null, b: m.pubs.b ?? null };
+      if (s.pinnedPubs) {
+        if ((s.pinnedPubs.w && incoming.w && s.pinnedPubs.w !== incoming.w) ||
+            (s.pinnedPubs.b && incoming.b && s.pinnedPubs.b !== incoming.b)) {
+          s.freeze('Opponent identity key mismatch (pinned key).');
+          return;
+        }
+      } else {
+        s.pinnedPubs = incoming; s.persist();
+      }
+      this.pubs = { w: s.pinnedPubs.w ?? incoming.w, b: s.pinnedPubs.b ?? incoming.b };
+    }
     s.emit('peers', this.peers);
     if (Array.isArray(m.log) && Array.isArray(m.sigs)) {
       this.serverLen = m.log.length;

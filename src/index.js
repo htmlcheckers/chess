@@ -7,6 +7,7 @@ import { issue, verifyToken, verifyStep, allow } from './auth.js';
 export { Lobby } from './lobby.js';
 
 const MAX_LOG = 1000, MAX_MSG = 8192, MAX_CHAT = 200, MAX_BATCH = 25, RETENTION_MS = 24 * 3600 * 1000, ID = /^[a-z0-9]{8,24}$/;
+async function sha256Hex(s) { const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join(''); }
 const sameOrigin = req => {
   try { return new URL(req.headers.get('Origin')).origin === new URL(req.url).origin; }
   catch { return false; }
@@ -218,7 +219,11 @@ export class GameRoom {
     const step = raw.resign ? { resign: by } : raw.acceptDraw ? { acceptDraw: true } : {
       from: raw.from, to: raw.to, ...(raw.promo && { promo: raw.promo }), ...(raw.offer === true && { offer: true }),
     };
-    if (typeof sig !== 'string' || !(await verifyStep(room.seats[by].pub, sig, `${rid}:${rev}:${def.serialize(step)}`))) return { error: 'bad signature' };
+    // Hash-chained signature: commits to the whole prefix including this step.
+    const headSteps = [...room.log.slice(0, rev), step];
+    let h = await sha256Hex('chess:' + rid);
+    for (const st of headSteps) h = await sha256Hex(h + ':' + def.serialize(st));
+    if (typeof sig !== 'string' || !(await verifyStep(room.seats[by].pub, sig, `${rid}:${rev}:${h}`))) return { error: 'bad signature' };
     room.log.push(step); room.sigs.push(sig); cur.actors.push(by); cur.state = def.apply(cur.state, step);
     return { fresh: true, rev, by, step, sig };
   }

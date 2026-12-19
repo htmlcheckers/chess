@@ -8,6 +8,8 @@ const $ = s => document.querySelector(s);
 const rnd = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => (b % 36).toString(36)).join('');
 const name = c => (c === 'w' ? 'White' : 'Black');
 let S = null, sel = null, peers = 0, net = '', quickRoom = null, quickTimer = null, boardFlipped = false, dragFrom = null;
+window.addEventListener('pagehide', () => { try { S?.opp?.flushWs?.(); } catch {} });
+window.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') try { S?.opp?.flushWs?.(); } catch {} });
 const lobby = new LobbyClient(identity);
 
 function open(session) {

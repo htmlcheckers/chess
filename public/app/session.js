@@ -2,9 +2,23 @@
 // local-first store, and log reconcile. Depends only on the GameDefinition contract.
 import { chess } from '../core/chess.js';
 
+async function sha256Hex(s) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+// Hash-chained head for a game log. Base binds to the room id (genesis binds later).
+async function chainHead(rid, steps) {
+  let h = await sha256Hex('chess:' + rid);
+  for (const st of steps) h = await sha256Hex(h + ':' + chess.serialize(st));
+  return h;
+}
+
 export const store = {
   load(id) { try { return JSON.parse(localStorage.getItem('chess:game:' + id)); } catch { return null; } },
-  save(id, rec) { try { localStorage.setItem('chess:game:' + id, JSON.stringify({ ...rec, v: 1, updated: Date.now() })); } catch {} },
+  save(id, rec) {
+    try { localStorage.setItem('chess:game:' + id, JSON.stringify({ ...rec, v: 2, updated: Date.now() })); return true; }
+    catch { return false; }
+  },
 };
 
 export class GameSession {
@@ -26,8 +40,8 @@ export class GameSession {
     this.quiet = false; this.persist(); this.emit('change');
   }
   persist() {
-    if (this.spectator) return;       // never overwrite a player's record
-    store.save(this.id, { mode: this.mode, seat: this.seat, log: this.log, sigs: this.sigs });
+    if (this.spectator) return true;  // never overwrite a player's record
+    return store.save(this.id, { mode: this.mode, seat: this.seat, log: this.log, sigs: this.sigs });
   }
   // Validate, apply, checkpoint locally. Used for local, computer and remote steps alike.
   append(step, actor = step.resign || this.state.turn) {
@@ -109,7 +123,11 @@ export class RemoteOpponent {
     s.sigs ??= [];
   }
   get rtcActive() { return !!this.link?.active; }
-  payload(rev, step) { return `${this.room}:${rev}:${this.s.def.serialize(step)}`; }
+  async payload(rev, step) {
+    const steps = this.s.log.slice(0, rev).concat([step]);
+    const head = await chainHead(this.room, steps);
+    return `${this.room}:${rev}:${head}`;
+  }
   sigsFor(a, b) { return Array.from({ length: b - a }, (_, i) => this.s.sigs[a + i]); }
 
   // ---- WebSocket ----
@@ -152,7 +170,7 @@ export class RemoteOpponent {
   onLocalMove(step) {
     const rev = this.s.log.length - 1;
     this.outq = this.outq.then(async () => {
-      this.s.sigs[rev] = await this.id.sign(this.payload(rev, step));
+      this.s.sigs[rev] = await this.id.sign(await this.payload(rev, step));
       this.s.persist(); this.afterStep(rev, true);
     }).catch(e => console.warn('chess:', e));
   }
@@ -264,7 +282,8 @@ export class RemoteOpponent {
       let st = this.s.def.initial();
       for (let rev = 0; rev < log.length; rev++) {
         const step = log[rev], pub = this.pubs[step.resign || st.turn];
-        if (!pub || typeof sigs[rev] !== 'string' || !(await this.id.verify(pub, sigs[rev], this.payload(rev, step)))) return false;
+        const head = await chainHead(this.room, log.slice(0, rev + 1));
+        if (!pub || typeof sigs[rev] !== 'string' || !(await this.id.verify(pub, sigs[rev], `${this.room}:${rev}:${head}`))) return false;
         st = this.s.def.apply(st, step);
       }
       return true;
@@ -295,18 +314,18 @@ export class RemoteOpponent {
     if (rev > s.log.length) return link ? this.sendLink(link, { t: 'need', from: s.log.length }) : this.requestSync();
     if (rev < s.log.length) {
       if (ser(s.log[rev]) !== ser(step)) return s.freeze('Conflicting moves were received.');
-      if (link && !this.spectator) this.sendLink(link, { t: 'ack', rev });
+      if (link && !this.spectator && s.persist()) this.sendLink(link, { t: 'ack', rev });
       return;
     }
     const by = step.resign || s.state.turn, pub = this.pubs[by];     // actor derived locally, never trusted from the wire
-    if (!pub || typeof sig !== 'string' || !(await this.id.verify(pub, sig, this.payload(rev, step)))) throw new BadSig();
+    if (!pub || typeof sig !== 'string' || !(await this.id.verify(pub, sig, await this.payload(rev, step)))) throw new BadSig();
     if (rev !== s.log.length) return;                             // log moved while verifying
     s.sigs[rev] = sig;
     const v = s.append(step, by);
     if (!v.ok) { delete s.sigs[rev]; return s.freeze('An illegal move was received: ' + v.error); }
     if (!link) this.serverLen = Math.max(this.serverLen, rev + 1);
     this.afterStep(rev, false);
-    if (link && !this.spectator) this.sendLink(link, { t: 'ack', rev });
+    if (link && !this.spectator && s.persist()) this.sendLink(link, { t: 'ack', rev });
   }
 
   // ---- WebRTC ----

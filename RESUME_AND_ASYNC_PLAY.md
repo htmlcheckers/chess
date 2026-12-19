@@ -1,402 +1,533 @@
-# Resume and asynchronous play
+# Resume and asynchronous play (players hold the truth)
 
-How to let a player go offline and come back later, with the game persisted on the server,
-so a game can be played asynchronously or resumed live when both players are connected.
+How to let a player go offline and come back later, play asynchronously, or resume live when
+both are connected.
+
+**Principle.** The players hold the source of truth: the signed step log plus the signed
+record of who the two players are. The server keeps a copy only so that the two clients can
+synchronise when one of them is offline and the other has already made the next move. It is a
+mailbox and a signalling point, not an authority. If the server copy disappears, the game is
+not lost, and either player can put it back.
+
 This is a design and implementation plan for the current codebase (`src/index.js`,
-`src/lobby.js`, `public/app/session.js`, `public/app/main.js`). Terms (`flushWs`,
-`serverLen`, `reconcile`, `hello`, `closeLink`) refer to existing code.
+`src/lobby.js`, `public/app/session.js`, `public/app/main.js`). Names such as `flushWs`,
+`serverLen`, `reconcile`, `hello`, `closeLink`, `verifyLog` refer to existing code.
 
 ## 1. Goals
 
-1. A game survives either player (or both) leaving, for days, not just 24 h.
-2. A player who returns, even on another tab or after a reload, resumes the exact position
-   from the server, and can move if it is their turn while the opponent is away.
-3. If both are online, the game continues live over WebRTC with WebSocket fallback, as now.
-4. The signed step log stays the single source of truth (layering rule 5). No game state
-   that is not derivable from the log, except explicit room metadata.
-5. A player can find their games again ("My games") and gets told when it is their turn.
+1. Either player (or both) can leave for days and the game continues from the same position.
+2. A returning player gets the moves they missed from the server mailbox, and can move at once
+   if it is their turn, even if the opponent is away.
+3. When both are online the game runs live over WebRTC with WebSocket fallback, as now.
+4. Losing the server copy (expiry, outage, bug) never loses a game while a player has the local
+   record.
+5. A player can find their games again ("My games") and is told when it is their turn.
 
-Non-goals for the first iteration: ratings, spectating archived games at scale, full accounts.
+Non-goals for the first iteration: ratings, large-scale archive, full accounts.
 
-## 2. What already works
+## 2. Trust model and invariants
 
-- The room Durable Object stores `{seats, log, sigs}` in `room` and survives hibernation.
-- Same identity (`pid`) reconnecting gets the same seat.
-- `hello` returns `log`, `sigs`, `pubs`; the client verifies every signature and
-  `reconcile` picks `continue | push | server | conflict`.
-- A player can already move while the opponent is offline: with no active link,
-  `afterStep` calls `flushWs`, the room validates and stores it.
-- The room accepts steps from either seated player if the signature matches the side to move.
+Each client holds, per game, a **record**: `{genesis, log, sigs}` (section 5). Rules:
 
-So the baseline "A leaves, B moves, A returns" mostly works. The gaps below are what stops it
-being a reliable feature.
+1. **Clients verify everything.** Every step is checked for legality (`def.validate`) and for a
+   signature by the seat that played it, against keys fixed by the genesis. The server cannot
+   forge a move because it holds no player key.
+2. **A client never accepts server-asserted state without proof.** The server's log replaces
+   the local log only when the local log is a verified prefix of it (`reconcile` action
+   `server`). Outcomes come from replaying the log, never from server `meta`.
+3. **The server can only withhold, delay or deny.** The design tolerates that: players can sync
+   directly over WebRTC, and either can re-create the room from their record (section 7.4).
+4. **Server validation is hygiene.** The room still replays and verifies each step to keep
+   garbage out of the mailbox, and rejects bad input early. If it ever disagrees with both
+   clients, the clients win and the room copy is simply stale.
+5. **A step is delivered** once the opponent acknowledged it *after persisting it locally*, or
+   the server mailbox stored it. A step that is delivered by neither must be uploaded.
+6. **Expiry of the server copy is never destructive** while at least one player still has the
+   record.
 
-## 3. Gaps in the current code
+## 3. What already fits
+
+- Both clients already verify every step and the full history (`verifyOpponentStep`,
+  `verifyLog`) and `reconcile` only adopts the server log when local is a prefix.
+- WebRTC mode deliberately leaves the room log behind: both players hold the steps and `ack`
+  each other. Under this principle that is correct, not a bug (section 4).
+- A player can already move while the opponent is offline: with no active link `afterStep`
+  calls `flushWs`, and the room accepts steps from either seated player.
+- On link loss `closeLink` calls `flushWs`, so the remaining player uploads the tail, including
+  the away player's signed steps.
+- Local persistence happens before sending (`play` → `append` → `persist`).
+
+## 4. Gaps in the current code
 
 | # | Gap | Where | Consequence |
 |---|-----|-------|-------------|
-| 1 | In RTC mode the room log is deliberately stale (only flushed on link drop and game end) | `afterStep`, `closeLink` | If both tabs die together, the unflushed moves exist only in localStorage |
-| 2 | 24 h retention, reset on every connect, then `deleteAll()` | `RETENTION_MS`, `GameRoom.alarm` | Games vanish; abandoned rooms can be kept alive just by connecting |
-| 3 | `chess:last` remembers one game; `resume()` only knows that | `main.js` | No way to find other games or games started on another device |
-| 4 | Lobby `active` map allows one room per player and is freed when the last socket closes | `Lobby.fetch` attach/detach | Presence is confused with membership. A returning player can be blocked (409) because they joined another room meanwhile |
-| 5 | Rooms are created implicitly by connecting to any valid id | `index.js` router | With long retention this is a storage abuse vector |
-| 6 | Seat and keys live only in `localStorage` (`chess:key`) | `identity.js` | Clearing storage or switching device loses the seat permanently |
-| 7 | UI shows "Waiting for your opponent. Share the link below." whenever `peers < 2` | `main.js render` | Wrong for a started game whose opponent is just away |
-| 8 | No notification that it is your turn | n/a | Async play is unusable without checking manually |
-| 9 | No timeout or forfeit | n/a | A game can be stalled forever by one side |
+| 1 | `persist()` swallows storage errors, and the peer `ack` does not depend on a successful write | `session.js` `store.save`, `onStep` | An ack can claim "delivered" for a step that was never saved |
+| 2 | Local record is `localStorage` only, with no export, no restore | `store` | Clearing site data or eviction loses the player's copy |
+| 3 | Opponent public keys come from `hello.pubs` each time (trust on every connect) | `onHello`, `peer` message | A malicious or buggy server could substitute a key and forge the opponent's moves |
+| 4 | Signatures cover `rid:rev:step` only, not the previous position | `payload()` | A player can sign two different moves for the same `rev` and show each to a different party. It is not detectable as a proof |
+| 5 | No record of who the players are, apart from the room's seat table | `room.seats` | If the room is deleted, the game cannot be re-created or verified from the clients alone |
+| 6 | 24 h retention, extended by every connect, then `deleteAll()` | `RETENTION_MS`, `alarm` | Games vanish; abandoned rooms live as long as someone connects |
+| 7 | `chess:last` remembers one game | `main.js` | No way to find other games |
+| 8 | Lobby `active` map: one room per player, freed when the last socket closes | `Lobby.fetch` attach/detach | Presence is confused with membership; a returning player can get a 409 |
+| 9 | Rooms are created implicitly by connecting to any valid id | `index.js` router | Storage abuse, worse with longer retention |
+| 10 | Seat and key live only in `localStorage` (`chess:key`) | `identity.js` | The player's key is their identity; losing it loses the seat |
+| 11 | UI says "Waiting for your opponent. Share the link below." whenever `peers < 2` | `main.js render` | Wrong for a started game whose opponent is only away |
+| 12 | No notification of "your move" | n/a | Async play is unusable without polling |
+| 13 | No timeout or forfeit | n/a | A game can be stalled forever |
 
-## 4. Design overview
+## 5. The self-certifying game record
 
-- **The Durable Object storage is the durable layer.** No extra database is needed for game
-  state. A second kind of Durable Object (`Player`, keyed by `pid`) is the index of a
-  player's games.
-- **Membership is separate from presence.** A seat belongs to a player until the game ends or
-  expires. Sockets only say who is online right now.
-- **Durability is a room setting**: `lazy` (bounded write-behind while on WebRTC) or `strict`
-  (every move also reaches the server). Async games use `strict`.
-- **Rooms have an explicit lifecycle** (`open → active → finished → deleted`) with different
-  retention per state, driven by one alarm.
-- **Return paths**: invite link, "My games" list, push notification. All end in the same
-  `hello` reconcile that exists today.
+Make the record verifiable by a client with no server help.
 
-## 5. Durable log while on WebRTC
+### 5.1 Genesis
 
-Today the room log only advances over the WebSocket, so a WebRTC game can be ahead of the
-server by many moves. Two policies, chosen per room.
-
-### 5.1 `lazy` (live casual games)
-
-Bound the staleness instead of removing it. Flush when any of these is true:
-
-1. `log.length - serverLen >= LAG_MAX` (suggest 4).
-2. The link closes (already done in `closeLink`).
-3. The page is hidden or closing: `visibilitychange` to hidden, `pagehide`.
-4. The game ends, a draw is offered or accepted, a resign happens (already done for the result).
-5. A player's WebSocket closes while the link is still up (the peer still has the signed steps).
-
-Sketch in `RemoteOpponent`:
+A countersigned statement of the two players and the game settings. It is created when the
+second player joins.
 
 ```js
-const LAG_MAX = 4;
-afterStep(rev, local) {
-  // ...existing send logic...
-  if (s.seat && this.rtcActive && s.log.length - this.serverLen >= LAG_MAX) this.flushWs();
-}
-connect() {
-  // ...existing...
-  this.onHide = () => { if (document.visibilityState === 'hidden') this.flushWs(); };
-  document.addEventListener('visibilitychange', this.onHide);
-  addEventListener('pagehide', () => this.flushWs());
-}
+offer  = sign_w({ v: 1, rid, game: 'chess', w: pubW, cfg, created })        // creator, at room creation
+accept = sign_b({ v: 1, rid, offerHash: H(offer), b: pubB })               // joiner, at join
+genesis = { offer, accept }
 ```
 
-Also stop re-sending the same range while waiting for `stored`:
+- `cfg` holds the settings that affect validity (`mode: 'live' | 'async'`, optional per-move
+  deadline, starting FEN if ever allowed).
+- Both clients store the genesis locally; the room stores a copy and returns it in `hello`.
+- Clients verify both signatures and then **pin** the two public keys in the local record.
+  After that `hello.pubs` and `peer` messages are compared with the pinned keys; a mismatch
+  freezes the game with a clear error (gap 3).
+- The invite link carries a fingerprint of the creator's key
+  (`#join=<rid>&k=<first 12 chars of base64url(SHA-256(pubW))>`), so the joiner can check the
+  creator. The creator learns the joiner's key from the room (trust on first use). The server
+  cannot later swap it, because the `accept` signature binds it. It could at most seat a fake
+  joiner at join time, which is a denial of service, not a forged game.
+
+### 5.2 Hash-chained signatures
 
 ```js
-flushWs() {
-  // track this.sentLen; only send [max(serverLen, sentLen), log.length)
-  // reset sentLen = serverLen on ws reconnect or on an `err`
-}
+head[-1] = H('chess:' + rid + ':' + H(genesis))
+head[n]  = H(head[n-1] + ':' + serialize(step[n]))
+sig[n]   = sign(`${rid}:${n}:${head[n]}`)          // replaces `${rid}:${rev}:${serialize(step)}`
 ```
 
-Either player can flush the other's signed steps (the room already allows that), so as long
-as one player is alive the tail is saved. Worst case, both die at once and you lose at most
-`LAG_MAX - 1` moves from the server, and each player's local record still has them. When
-either returns, `reconcile` returns `push` and the missing steps are uploaded.
+Effects:
 
-Optional server nudge: players report `{t:'transport', mode, len}`; if `len - log.length >
-LAG_MAX + 2` the room replies `{t:'flush'}`. This covers a client that never flushes.
+- A signature commits to the whole history, so a step cannot be replayed into a different game
+  or a different position.
+- **Equivocation is provable.** Two valid signatures by the same key over different heads at the
+  same `rev` are evidence the player signed two moves. Today `conflict` only freezes the game.
+- Cheap fork detection: `ready`, `hello` and `ack` carry `head` as well as `len`. Peers with the
+  same `len` and different `head` have forked; show the evidence and freeze.
+- Clients never need to trust the order the server relays, only the chain.
 
-### 5.2 `strict` (async and ranked)
+Migration: add `v` to the record and the room; no game is deployed yet, so switching the
+signature payload is cheap now and expensive later. Do it in phase 0.
 
-Dual-write: every local move is sent over the link for speed **and** over the WebSocket for
-durability. The room already treats duplicates as idempotent, so no server change is needed.
+### 5.3 Merge rule
+
+With no equivocation the logs of the two players and the server are always prefixes of one
+another, so merging is "take the longest log that verifies". The existing `reconcile` already
+does this (`push`, `server`, `continue`). `conflict` is reserved for real forks and is the only
+case that needs a human.
+
+## 6. Delivery rule (replaces "lazy vs strict")
+
+Under the principle, the room log may lag in WebRTC mode as long as **both players hold the
+step**. The rule is delivery-based, not count-based:
 
 ```js
-afterStep(rev, local) {
-  if (local) {
-    if (this.rtcActive) { /* send over link + ack timer, as now */ }
-    if (this.strict || !this.rtcActive) this.flushWs();
-  }
-}
+// highest number of steps the opponent has acked; an ack means "verified AND persisted"
+this.peerLen = Math.max(this.peerLen, rev + 1);
+
+needsUpload() { return this.s.log.length > Math.max(this.serverLen, this.peerLen); }
 ```
 
-Cost: one small WebSocket message per move. In `strict` mode the room log is never more than
-one move behind and the opponent link is only a latency optimisation.
+- Mover persists locally, then sends the step on the active link and waits for the peer `ack`
+  (already 4 s).
+- Acked: delivered, nothing to upload. The server stays behind and that is fine.
+- Not acked within 4 s, link closed, or no link: `flushWs` uploads the **whole gap**
+  `[serverLen, log.length)` (the room only accepts a contiguous tail).
+- The receiver sends `ack` only after `persist()` succeeded. Make `store.save` return a boolean
+  and skip the ack on failure, so the sender falls back to the mailbox (gap 1).
+- Also flush on `pagehide` and when the tab becomes hidden if `needsUpload()`, because a tab
+  that disappears mid-flight is the one case where the peer may not have the step yet.
+- When the opponent returns after being away: `hello` brings the missing steps from the
+  mailbox, the client verifies and persists them, then reports `ack {len, head}` to the room
+  (section 7.2).
 
-`strict` is set at room creation and stored in `meta.durability`; `hello` returns it.
+So there is no strict/lazy setting. Optional `backup` upload (flush every N moves even when
+delivered) can be offered later to insure against both players losing local storage.
 
-## 6. Room lifecycle, metadata and retention
+### 6.1 Both tabs die at once
 
-Add a `meta` key beside `room` (keep `room` as is for compatibility; migrate lazily):
+Each player's record was persisted (locally) before sending, and the receiver persisted before acking.
+Nothing is lost. When either returns, `reconcile` runs against whatever the room has:
+`push` (the room is behind) or `continue`.
+
+### 6.2 What is left to lose
+
+Only a player who loses their local storage **and** whose steps were never uploaded **and**
+whose opponent also loses theirs. Section 8 shrinks even that.
+
+## 7. The server as a mailbox
+
+### 7.1 Room lifecycle and metadata
+
+Add a `meta` key beside `room` (keep `room`; migrate lazily):
 
 ```js
 meta = {
   v: 2,
   status: 'open' | 'active' | 'finished',
-  mode: 'live' | 'async',
-  durability: 'lazy' | 'strict',
-  created, updated,               // ms
-  expireAt,                       // when the alarm deletes the room
-  deadline: null,                 // ms, see section 11
-  names: { w, b },                // display names, sanitised
-  lastSeen: { w, b },             // ms, updated when a seat's last socket closes
-  result: null,                   // copy of outcome() when finished, for listings only
+  cfg,                           // copy of genesis cfg
+  genesis,                       // copy, returned in hello
+  created, updated, expireAt,
+  acks: { w: {len, head}, b: {len, head} },   // what each seat reports holding and having verified
+  lastSeen: { w, b },            // ms, set when a seat's last socket closes
+  deadline: null,                // section 11
+  names: { w, b },
 }
 ```
 
-| Status | Meaning | Retention after last relevant event |
-|--------|---------|--------------------------------------|
+| Status | Meaning | Server copy lifetime |
+|--------|---------|----------------------|
 | `open` | one seat taken, waiting for the second | 24 h from creation |
-| `active` | both seats taken, game in progress | 30 days since the last accepted step |
-| `finished` | `outcome(state)` is non-null | 7 days (so players can review) |
+| `active` | both seats taken | 30 days since the last accepted step |
+| `finished` | `outcome(state)` is non-null | 24 h once both seats acked the final head, otherwise 30 days |
 
-**What extends `expireAt`:** accepted steps and seat claims only. Connecting, spectating or
-sending chat must not extend it, otherwise abandoned games live forever.
+**Mailbox shrink (optional, recommended):** when both seats' acks equal the log head and the
+game is idle, `expireAt = min(expireAt, now + 7 days)`. The copy is then pure backup, and
+expiry is harmless because of section 7.4.
+
+What extends `expireAt`: accepted steps and seat claims only. Connecting, spectating, chat and
+acks must not, otherwise abandoned games live forever.
 
 One alarm drives everything:
 
 ```js
 async alarm() {
   const meta = await this.meta(), now = Date.now();
-  if (meta.deadline && now >= meta.deadline) return this.onTimeout(meta);   // section 11
+  if (meta.deadline && now >= meta.deadline) await this.markDeadline(meta);   // section 11
   if (now >= meta.expireAt) return this.destroy(meta);
   await this.ctx.storage.setAlarm(Math.min(meta.expireAt, meta.deadline ?? Infinity));
 }
-async destroy(meta) {
-  // close sockets, remove the game from both Player indexes, then deleteAll()
-}
 ```
 
-`GameRoom.fetch` and the step path call a small `touch(meta, kind)` helper that sets status,
-`updated`, `expireAt` and reschedules the alarm.
+`destroy` closes sockets, removes the game from both `Player` indexes, then `deleteAll()`.
 
-The state transitions are: first seat claimed → `open`; second seat claimed → `active`; a
-persisted batch whose replay has `outcome()` → `finished`.
+### 7.2 Acks: knowing that the other side has it
 
-## 7. Player index and "My games"
+New client message after every successful verify-and-persist from the server, and on every
+step received over a link:
 
-### 7.1 `Player` Durable Object
+```js
+{ t: 'ack', len, head }      // WebSocket; the room stores meta.acks[seat]
+```
 
-One instance per player: `env.PLAYER.get(env.PLAYER.idFromName(pid))`. Add the binding and a
-migration in `wrangler.toml`. Storage key `games`:
+The room uses it to:
+
+- show the mover "Delivered" vs "Waiting for opponent to pick it up" (`acks` in `meta` event),
+- decide when the copy is only a backup (mailbox shrink),
+- decide whether to send a push (section 10): the other seat has no socket and `acks` is behind.
+
+The room never trusts an `ack` for game state. It is bookkeeping only.
+
+### 7.3 Server-side validation stays
+
+`onSteps`/`accept` keep replaying through the core and verifying signatures, now against the
+genesis keys and the chained head. This stops junk and impersonation in the mailbox and gives
+early errors. It is not what decides the game: clients verify again (invariant 4).
+
+### 7.4 Restore: rebuild the server copy from a client
+
+If the room is gone (expiry, outage, bug), a player with the record re-creates it:
+
+```
+POST /api/rooms/:rid/restore   { genesis, log, sigs }       Authorization: Bearer <token>
+```
+
+The Worker verifies:
+
+1. both genesis signatures, `rid` matches, the token's `pid` is one of the two genesis keys;
+2. the whole chain and every signature, replaying with `def.validate`;
+3. the room does not already exist (otherwise normal `steps` upload applies).
+
+It then creates `meta` from the genesis, seats from the genesis keys, stores the log, and
+re-indexes both players. Nobody else can restore a room, because they cannot produce
+signatures. The client triggers this automatically when it opens a room and gets 404 for a game
+it holds locally.
+
+If the opponent is online, they come back through the normal invite link or "My games" and the
+room already exists; their client reconciles as usual.
+
+### 7.5 Explicit creation
+
+```
+POST /api/rooms   { offer, name }   ->   { rid }
+```
+
+The Worker generates `rid`, verifies the `offer` signature, calls `Player.upsert` (cap check)
+and `GameRoom.init(rid, meta)`. `GameRoom.fetch` returns 404 when `meta` is missing, so random
+ids no longer create rooms (gap 9). Joining submits `accept`, which the room verifies against
+`offerHash` before claiming the second seat (also through `Player.upsert`).
+
+## 8. Durable local record
+
+Because the clients are the truth, the local store has to be much better than a `localStorage`
+key.
+
+1. Move records to **IndexedDB** (`games` store keyed by `rid`), keep `localStorage` only for the
+   key and small preferences. Call `navigator.storage.persist()` when the first online game
+   starts.
+2. `persist()` returns success; failures show a visible warning ("This browser cannot save the
+   game. Moves are still sent to the server.") and force upload of every step.
+3. **Export / import** a game: signed record as JSON, plus a PGN for people. Import re-verifies
+   everything and, if the room is missing, calls restore (section 7.4).
+4. **Export / import the identity key** (encrypted with a passphrase, PBKDF2 + AES-GCM). The
+   key is the player's identity under this model, so back it up (section 13).
+5. **Recovery from the opponent.** A client with the key but no local record can fetch the log
+   from the mailbox, or, if the mailbox is gone, ask the opponent over the existing `need`
+   message once both are connected. The only thing that cannot be recovered is the key itself.
+
+The local list of records is the primary "My games" list. The server `Player` index (section 9)
+is a convenience that adds cross-device discovery and notifications.
+
+## 9. Player index (a cache, not a source of truth)
+
+One `Player` Durable Object per `pid` (`idFromName(pid)`), new binding and migration in
+`wrangler.toml`. Storage key `games`:
 
 ```js
 games = { [rid]: { seat, status, turn, updated, opp: 'Name', last: 'Nf3' } }
 ```
 
-Internal API (called by the room, not by browsers):
+Internal API, called by the room:
 
 | Request | Purpose |
 |---------|---------|
-| `POST /internal/game/upsert` `{rid, seat, status, turn, updated, opp, last}` | Called on seat claim, on every persisted batch, on finish. Returns 409 if adding a new game would exceed `MAX_GAMES` |
-| `POST /internal/game/remove` `{rid}` | Called by `destroy()` or when the player leaves |
+| `POST /internal/game/upsert` `{rid, seat, status, turn, updated, opp, last}` | On seat claim, on each persisted batch, on finish. Returns 409 if adding a new game would exceed `MAX_GAMES` |
+| `POST /internal/game/remove` `{rid}` | When the room is destroyed or the player leaves |
 
-Public API (HTTP, `Authorization: Bearer <token>`):
+Public API (`Authorization: Bearer <token>`):
 
 | Request | Purpose |
 |---------|---------|
-| `GET /api/me/games` | List, newest activity first, with `turn === seat` flagged |
+| `GET /api/me/games` | Server-known games, newest activity first, `turn === seat` flagged |
 | `POST /api/me/push` | Register a push subscription (section 10) |
 
-The Worker verifies the token, then forwards to the player's DO. An optional WebSocket
-`/api/me/ws` can push `{t:'game', ...}` updates to an open "My games" screen.
+The index can be wrong or lost. Clients merge it with the local records on startup; any game
+found locally but missing in the index is re-registered by `restore` the next time it is opened.
 
-### 7.2 Replace the Lobby `active` map
-
-Remove `/internal/room/attach|detach` from `lobby.js` and the attach call in `GameRoom.fetch`.
-The "one online room per player" rule becomes "at most `MAX_GAMES` (suggest 10) unfinished
-games per player", enforced atomically by `Player` on `upsert`. This also fixes gap 4: leaving
-the page no longer frees or blocks anything.
-
-The Lobby keeps only public listings and matchmaking. A listing is withdrawn when its room's
-second seat is claimed (the Lobby already deletes it on `claim`/`quick`).
-
-### 7.3 Explicit room creation
-
-```
-POST /api/rooms  {name, mode: 'live'|'async', durability}  ->  {rid}
-```
-
-The Worker generates `rid` server-side, calls `Player.upsert` (cap check), then
-`GameRoom.init(rid, meta)`. `GameRoom.fetch` returns 404 if `meta` does not exist, so random
-ids can no longer create rooms (gap 5). Joining by invite link still claims the second seat
-and also goes through `Player.upsert`, so the joiner is capped too.
-
-## 8. Resume flows
-
-**A. Both online.** Unchanged: signalling over the single WebSocket, WebRTC when both links are
-confirmed, WebSocket fallback.
-
-**B. Opponent goes away.**
-1. The room sees the socket close, sets `meta.lastSeen[seat]`, broadcasts presence.
-2. The remaining player's link fails; `closeLink` flushes the tail (including the away
-   player's signed steps).
-3. UI shows "Opponent is away (last seen 2 h ago)". If it is the remaining player's turn they
-   can move; the move goes over the WebSocket and the room stores it.
-4. `Player.upsert` records the new turn for the away player and, if subscribed, a push is
-   sent (section 10).
-
-**C. Player returns, any device that has their key.**
-1. Open the invite link, `#join=<rid>`, or pick the game from "My games".
-2. `GET /api/me/games` is refreshed; the client opens the room WebSocket.
-3. `hello` carries `log`, `sigs`, `pubs`, `meta`. `verifyLog` checks every signature.
-4. `reconcile`: `server` (typical: replay the server log), `push` (local was ahead, e.g. a
-   lazy-mode tail), or `continue`. A fresh browser with the same key has no local record, so it
-   takes `server`.
-5. If the opponent is online, `peers` reaches 2 and the link negotiation starts: live play
-   resumes. If not, the player can move and leave again.
-
-**D. Both away, game open.** Nothing runs. The DO is evicted; storage and the alarm remain.
-Either player returning follows C.
-
-**E. Local state is behind, or ahead.** Covered by `reconcile`. A genuine `conflict`
-(different move at the same `rev`) can only come from a forged or corrupted record. Keep
-`freeze` but add a "Discard local copy and load the server game" action instead of a dead end.
-
-**F. Same player in two tabs.** Both sockets share `pid` and the seat. Steps are idempotent on
-the server, so no fork is possible, but local logs can lag. On `visibilitychange` to visible,
-send `{t:'sync'}`. Optionally use a `BroadcastChannel` so only one tab holds the live link.
-
-## 9. Protocol changes
-
-Client to server: none required for the basic flow. Optional: `transport` gains `len`.
-
-Server to client:
-
-| Message | Change |
-|---------|--------|
-| `hello` | add `meta: {status, mode, durability, names, lastSeen, deadline, result}` |
-| `peers {n}` | replace with `presence {w: bool, b: bool, lastSeen: {w, b}}` so the UI can say who is away and since when |
-| `meta` | new, broadcast when status, names or deadline change |
-| `flush` | optional nudge, section 5.1 |
-
-Storage: add `meta` (section 6). Keep `room`. Add `version` and migrate on first load
-(`meta` absent means status `active` if two seats, else `open`, `expireAt = now + TTL`).
-
-`ARCHITECTURE.md` must be updated: room protocol, lifecycle, the new `Player` DO and the
-removal of the Lobby `active` map.
+Replace the Lobby `active` map (`/internal/room/attach|detach`, gap 8). "One online room per
+player" becomes "at most `MAX_GAMES` (suggest 10) unfinished games per player", enforced
+atomically in `Player.upsert`. Leaving a page no longer frees or blocks anything. The Lobby
+keeps only public listings and matchmaking.
 
 ## 10. Notifications
 
-An async game needs a nudge. Options, cheapest first:
+The mailbox knows when a step reached the server and the other seat has no socket and has not
+acked it. That is the moment to nudge.
 
-1. **"My games" polling or `/api/me/ws`.** Shows a "your move" badge when the page is open.
+1. **"My games" screen and `/api/me/ws`** push a "your move" badge when the app is open.
 2. **Web Push** (recommended). Add `public/sw.js`, a "Notify me" button, `POST /api/me/push`
-   storing the subscription in `Player`. When the room persists a step and the other seat has
-   no connected socket, it asks `Player` to push `{rid, title: "Your move"}`. Rules:
-   - Payload carries no moves or names, only the room id and a generic text.
-   - Coalesce: at most one push per game per 10 minutes.
-   - Drop subscriptions that answer 404 or 410.
-   - Workers can do VAPID (ES256 JWT) and `aes128gcm` payload encryption with WebCrypto
-     (about 100 lines), or use a small library. That would break the "no dependencies" rule in
-     `ARCHITECTURE.md`, so decide explicitly.
+   storing the subscription in `Player`. Rules:
+   - The payload carries no move or name, only the room id and generic text ("Your move").
+   - At most one push per game per 10 minutes; drop subscriptions that answer 404 or 410.
+   - Workers can do VAPID (ES256 JWT) and `aes128gcm` payload encryption with WebCrypto (about
+     100 lines). A library would break the "no dependencies" convention; decide explicitly.
    - iOS delivers web push only to an installed PWA; add a manifest.
-3. **Email or chat webhook.** Needs an address or token; skip unless wanted.
+3. Email or a chat webhook: only if there is an address or token to use.
 
-## 11. Timeouts and forfeits
+## 11. Timeouts and forfeits (server as a witness, not a judge)
 
-Without them a player can stall a game forever. Keep determinism: `core/` cannot read a clock,
-and layering rule 5 says results come from the log. So a timeout is a **server-signed step**.
+The server cannot declare a result (invariant 2), but it can witness time. The result is still
+a step in the log, and clients verify it.
 
-1. Core: new step `{timeout: 'w'|'b'}` (the side that ran out). `validate` accepts it only when
-   `actor === 'server'` and the game is not over; `apply` sets `over = {winner: other, reason:
-   'timeout'}`. `serialize` gives `timeout-w`.
-2. Server: a secret `SERVER_SIGNING_KEY` (ECDSA P-256 JWK). Its public key is returned in
-   `/api/config` and in `hello.pubs.server`.
-3. `meta.deadline = lastStepAt + perMoveMs` (suggest 3 days for async), reset on every accepted
-   step. When the alarm fires and the deadline passed, the room appends the signed timeout
-   step and broadcasts it like any step, status becomes `finished`.
-4. Client: in `verifyLog` and `onStep`, derive `by` for a timeout step as `'server'` and verify
-   against `pubs.server`. Players cannot submit it (`accept` rejects `timeout` from sockets).
-5. The same `deadline` mechanism later serves real clocks (the "Time controls" TODO).
+1. Core: new step `{timeout: 'w'|'b', att}` meaning "side X ran out of time". `validate`
+   accepts it only from the **other** side's seat when the game is not over. `serialize` is
+   `timeout-w` (the attestation is carried but is not part of the signed string).
+   `apply` sets `over = {winner: other, reason: 'timeout'}`.
+2. The claimant asks the room for an attestation (`{t:'attest'}`). The room answers only if
+   `now >= meta.deadline` and its `log.length` equals the claimant's `len`. It returns
+   `att = {rid, rev, deadline, at, sig}`, signed with a Worker secret `SERVER_SIGNING_KEY`; the
+   public key is in `/api/config` and `hello`.
+3. The claimant appends and signs the `timeout` step like any step. The opponent's client
+   verifies the step signature (chain), the attestation signature, and that `att.rev` equals the
+   step's `rev` and `att.at >= att.deadline`. Without a valid attestation it rejects the step.
+4. A server that lies can only produce a false *timeout attestation* (a clock lie), never a
+   move. This is the one place the server is trusted, and only for time. State that in
+   `ARCHITECTURE.md`.
+5. Because the deadline is computed from the server's last accepted step, a room with a move
+   deadline must see every step. For those rooms (`cfg.deadlineMs` set) always upload every
+   move to the room in addition to the link (dual-write), otherwise the server clock would be
+   behind and an early claim could be attested. The claimant's `len` check blocks the rest.
+6. The `core/` stays pure: it never verifies signatures or reads clocks. Signature and
+   attestation checks live in the session layer, like the step signatures today.
 
-Clients trust the server clock for timeouts. That is acceptable here and should be stated in
-`ARCHITECTURE.md`.
+The same `meta.deadline` feeds real chess clocks later (the "Time controls" TODO).
 
-## 12. Identity continuity
+## 12. Resume flows
 
-A seat is bound to `pid`, derived from a key stored in `localStorage`. Losing it loses the
-seat. Ordered options:
+**A. Both online.** Unchanged: single WebSocket for signalling, WebRTC when both links are
+confirmed, WebSocket fallback. The server log may lag; both hold the record.
 
-1. **Export and import identity** (small). Download the JWK, or an encrypted copy protected by a
-   passphrase (PBKDF2 + AES-GCM), and an "Import identity" action. Show a one-time warning on
-   the first online game.
-2. **Passkeys (WebAuthn)** as an optional account. The server stores a credential id mapped to
-   a stable `pid`. On a new device the user authenticates, the browser makes a new ECDSA key,
-   and the server adds it to that player's key history.
-3. **Email magic link.** Needs an email provider.
+**B. Opponent goes away while I move.**
+1. The room records `lastSeen`, broadcasts presence. My link fails or my move is not acked.
+2. `flushWs` uploads the gap. The room verifies and stores it, and `Player.upsert` flags it as
+   their turn.
+3. My UI shows "Opponent is away (last seen 2 h ago). Your move is saved and waiting." Once
+   their `ack` arrives: "Opponent has your move".
+4. If a push subscription exists, the opponent is notified.
 
-Options 2 and 3 require two code changes:
-- `pid` stops being a hash of the key; it is assigned at account creation (`issue()` takes it).
-- Seats store a key history, `seats[s].keys = [{pub, fromRev}]`. `verifyLog` and
-  `accept` choose the key by `rev`, so old signatures stay valid after rotation.
+**C. Player returns, same device.**
+1. Open "My games" or the invite link. The client loads the local record first and renders
+   instantly, then opens the room WebSocket.
+2. `hello` returns genesis, log, sigs, `meta`. The client verifies genesis and pinned keys, then
+   the chain, then `reconcile`:
+   - `server`: the mailbox has moves I missed. Verify, persist, then send `ack`.
+   - `push`: I am ahead (for example I moved over a link that failed). Upload the tail.
+   - `continue`: in sync.
+3. If the opponent is online, `peers` reaches 2 and link negotiation starts. Otherwise I can
+   move and leave again.
 
-## 13. Abuse and limits
+**D. Player returns on a new device.** They need the key (section 8, 13) and the room. The
+mailbox supplies the record if it still exists; if not, the opponent supplies it over a link.
 
-- Rooms only via `POST /api/rooms`, rate limited per IP with a second Cloudflare rate-limit
-  binding (the session limiter is for tokens).
+**E. The server copy is gone.** Client opens the room, gets 404, calls `restore` with its
+record (section 7.4), and carries on. If both players are away, whoever returns first
+restores the room; the other then reconciles normally.
+
+**F. Forked logs.** Two valid, differently signed steps at the same `rev` and parent head are
+equivocation evidence. Freeze, show the evidence, offer to export both records. Adjudication is
+out of scope.
+
+**G. Same player in two tabs.** Same `pid`; steps are idempotent in the room and chained, so no
+fork. Tabs can lag; send `{t:'sync'}` on `visibilitychange` to visible. Optionally use
+`BroadcastChannel` so one tab holds the live link.
+
+**H. Server down.** Existing links keep working (the data channel does not need the server).
+A player with no link can still read their record and review the game. Moves queue as
+"not delivered" and upload when the server is back, because `needsUpload()` stays true.
+
+## 13. Identity continuity
+
+The player's key is their identity and their authority over the record. A seat is bound to
+`pid`, derived from that key, so it has to survive device changes.
+
+1. **Export and import** (phase 0): encrypted JWK file or QR; warn the user on the first online
+   game that this is the only backup.
+2. **Passkeys (WebAuthn)** as an optional account. The server stores a credential id mapped to a
+   stable `pid`; a new device authenticates, makes a new ECDSA key, and the player registers it
+   as a rotation.
+3. **Email magic link**, only if an email provider is wanted.
+
+For rotation under client truth, the player signs a **rotation certificate** with the old key
+(or with the account credential when the old key is lost) naming the new key and the first
+`rev` it applies to. The certificate is stored in the record next to the genesis. Clients verify
+a signature at `rev` against the key valid at that `rev`. `pid` stops being a hash of the key
+and becomes the stable id carried in the genesis. Mark this as phase 5; until then, key loss
+means seat loss and the UI should say so.
+
+## 14. Abuse and limits
+
+- Rooms only through `POST /api/rooms`, rate limited per IP with a second rate-limit binding.
 - `MAX_GAMES` unfinished games per player, enforced in `Player`.
-- Retention extends only on steps and seat claims (section 6).
-- Cap log size stays at `MAX_LOG`; a finished game is not extendable.
-- Push and name fields are sanitised; subscriptions capped per player.
-- Spectators of async games get the `hello` snapshot and WebSocket step broadcasts only; WebRTC
-  relays require both players online and are unaffected.
+- Restore is rate limited, needs a valid token, and a full verification of genesis and log
+  (bounded by `MAX_LOG`, so cost is bounded).
+- Retention extends only on steps and seat claims.
+- Names, push endpoints and subscription counts sanitised and capped.
+- Spectators of async games read the mailbox snapshot and receive step broadcasts over the
+  WebSocket. They verify against the genesis keys like players do (this fixes the unverified
+  spectator case permanently). WebRTC relays need both players online and are unaffected.
 
-## 14. Client changes
+## 15. Client changes
 
-- `main.js`: replace `chess:last` with a "My games" list (turn flag, opponent, last move time,
-  Resume, Leave). Keep `chess:last` only as a convenience.
-- Status text from `presence` and `meta`: "Opponent is away (last seen …). You can move now" vs
-  "Waiting for your opponent. Share the link below" only when status is `open`.
-- `RemoteOpponent`: `LAG_MAX` and hide/pagehide flushes (lazy), always-flush (strict),
-  `presence` handling, sync on tab visible.
-- `session.js` `GameSession.restore`: unchanged. Local records stay a cache; the server wins on
-  `server`.
-- Add a "Saved" indicator driven by `stored` (optional).
-- A "Discard local copy" action on `conflict`.
-- Warn about identity loss (section 12) and a way to export it.
+- `identity.js`: key export/import; genesis offer/accept signing helpers.
+- New `public/app/record.js`: IndexedDB store, export/import, `persist()` with success result,
+  genesis verification and key pinning, chain helpers (`head`, `payload`).
+- `session.js`:
+  - `GameSession` holds `genesis` and `heads`; `persist()` returns a boolean.
+  - `RemoteOpponent`: chained `payload`, `peerLen` and `needsUpload()`, ack only after persist,
+    `head` in `ready`/`ack`/`hello`, `ack {len, head}` to the room, 404 → `restore`,
+    `pagehide`/`visibilitychange` flush, fork detection, `presence` handling.
+- `main.js`: "My games" list (turn flag, opponent, last move time, delivery state, Resume,
+  Leave), status texts from `presence`/`meta`, "Discard local copy and reload from server"
+  on a recoverable `conflict`, identity backup prompt.
+- Keep `chess:last` only as a shortcut.
 
-## 15. Rollout phases
+## 16. Protocol changes
+
+| Direction | Message | Change |
+|-----------|---------|--------|
+| Server → client | `hello` | add `genesis`, `meta {status, cfg, lastSeen, acks, deadline, names}`; `pubs` is derived from genesis and only a hint |
+| Server → client | `peers {n}` | replace with `presence {w, b, lastSeen}` |
+| Server → client | `meta` | new; broadcast on status, acks, names, deadline change |
+| Client → server | `ack {len, head}` | new, section 7.2 |
+| Client → server | `attest` | new, section 11 |
+| Peer ↔ peer | `ready`, `ack` | add `head` |
+| HTTP | `POST /api/rooms`, `POST /api/rooms/:rid/restore`, `GET /api/me/games`, `POST /api/me/push` | new |
+
+Server storage: `meta` added; `room` kept; version field and lazy migration.
+`ARCHITECTURE.md` must be updated: truth model, genesis, chain, mailbox lifecycle, `Player` DO,
+removal of the Lobby `active` map, timeout witness.
+
+## 17. Rollout phases
 
 | Phase | Scope | Result |
 |-------|-------|--------|
-| 1 Durability | `meta`, lifecycle + retention + alarm, `touch`, `lastSeen`, `presence`, lazy flush policy (`LAG_MAX`, hide/pagehide), strict dual-write, status texts | Games survive offline players for days; no stale-tail data loss beyond a bounded window |
-| 2 Index | `Player` DO, `POST /api/rooms`, `GET /api/me/games`, caps, remove Lobby `active`, "My games" UI | Players can find and resume any game; room creation is controlled |
-| 3 Notifications | `sw.js`, subscriptions, push on persisted step | Real async play |
-| 4 Timeouts | server key, `timeout` step in core, deadline alarm | No stalled games |
-| 5 Identity | export/import; later passkeys and key history | Seats survive device loss |
-| 6 Review | keep finished rooms 7 days, export PGN; optional archive in R2 or D1 | Rejoin finished games (existing TODO) |
+| 0 Truth on the clients | genesis (offer/accept), hash chain and `v`, key pinning and `hello.pubs` check, IndexedDB record and `persist()` result, ack-after-persist, `peerLen` delivery rule, `pagehide` flush, key export/import | The game is self-certifying and survives server loss; no new server features needed |
+| 1 Mailbox | `meta`, lifecycle and retention, acks, `presence`, status texts, restore endpoint | Offline play for days; expiry is harmless |
+| 2 Index | `Player` DO, `POST /api/rooms`, `GET /api/me/games`, caps, remove Lobby `active`, "My games" UI | Players find and resume any game |
+| 3 Notifications | `sw.js`, subscriptions, push on undelivered step | Real async play |
+| 4 Timeouts | `timeout` step, attestation, deadline alarm | No stalled games |
+| 5 Identity | rotation certificates, passkeys | Seats survive device loss |
+| 6 Review | PGN export, optional archive | Rejoin finished games (existing TODO) |
 
-Phases 1 and 2 are the minimum for "resume later". Each phase is shippable alone.
+Phases 0 and 1 are the minimum for "resume later". Phase 0 first, because changing the
+signature payload later breaks every stored game.
 
-## 16. Tests
+## 18. Tests
 
-Use `@cloudflare/vitest-pool-workers` (already a TODO) with real Durable Objects:
+Durable Object tests with `@cloudflare/vitest-pool-workers` plus pure client tests:
 
-1. A plays 3 moves, disconnects; B joins later: `hello` has 3 steps; B moves; A reconnects and
-   sees 4.
-2. Lazy mode over a simulated link: 6 moves, `serverLen` never lags more than `LAG_MAX`; both
-   sockets drop; one returns with a local record that is ahead: `push` restores the tail.
-3. Link drop: the remaining player flushes steps signed by the away player.
-4. Strict mode: the room log equals the local log after every move.
-5. Expiry: `active` rooms survive 29 days and die at 30; connecting does not extend; a step
-   does; finished rooms die at 7 days; `Player` index entries are removed.
-6. Cap: the 11th unfinished game is rejected; finishing one frees a slot.
-7. Unknown room id returns 404; second seat claim goes through `Player` cap.
-8. Timeout: the alarm appends a server-signed step; a player-submitted `timeout` is rejected;
-   clients verify it against `pubs.server`.
-9. Two tabs, same `pid`: no fork, both converge after `sync`.
-10. Key rotation: a log signed under key 1 then key 2 verifies.
-11. Browser end-to-end (Playwright): the two-player flow with one page closed and reopened.
+1. A plays 3 moves, goes offline; B joins and plays; A returns and gets the mailbox tail,
+   verifies, acks.
+2. WebRTC mode, 6 moves, acks received: the room log stays behind and no data is lost. Both
+   sockets drop; each local record intact; either reconnecting pushes the gap.
+3. Link drop mid-step: unacked step is uploaded to the room, including the peer's signed steps.
+4. Receiver cannot persist (simulated storage failure): no ack is sent and the sender uploads.
+5. Room deleted: client gets 404, restores from its record; a third party's restore is rejected;
+   a record with a forged step or wrong genesis is rejected.
+6. Server returns a different opponent key: client freezes (pinned key mismatch).
+7. Equivocation: two valid signatures at the same `rev` and parent head are detected from the
+   `head` exchange and from a server log.
+8. Hash-chain: a step valid for another game, or at another position, fails verification.
+9. Server withholds steps: two online players still sync over the link (`need`).
+10. Retention: `active` rooms live 30 days from the last step, connecting does not extend, mailbox
+    shrink applies only when both acked, finished rooms die after 24 h when both acked.
+11. Cap: the 11th unfinished game is rejected; finishing one frees a slot.
+12. Unknown room id returns 404.
+13. Timeout: attestation refused before the deadline or when `len` differs; accepted step
+    verified by the opponent; forged attestation rejected.
+14. Two tabs with the same `pid`: no fork, both converge after `sync`.
+15. Browser end-to-end (Playwright): the two-player flow with one page closed and reopened, and
+    with the server copy deleted in between.
 
-## 17. Decisions needed
+## 19. Decisions needed
 
-1. Retention numbers (24 h / 30 d / 7 d above).
-2. Default durability: `lazy` for live, `strict` for async. Is `strict` acceptable for all
-   rooms to keep the model simple?
-3. `MAX_GAMES` and per-move deadline for async (3 days?).
+1. Genesis countersigning at join (section 5.1) and the hash-chained signature payload
+   (section 5.2): accept the extra moving parts for a self-certifying record?
+   ==> accept yes
+2. Retention numbers (24 h / 30 d / 24 h) and whether mailbox shrink (7 days when both are
+   synced) is on by default.
+   => 30d
+3. `MAX_GAMES`, and the per-move deadline for async (3 days?).
+=> 3 days
 4. Web Push: implement VAPID directly or allow a dependency.
-5. Identity route: export/import only, or passkeys now.
-6. Keep finished games only 7 days, or archive permanently.
-7. Do public (lobby) games support async, or only live?
+=> VAPID
+5. Identity route: export/import only, or passkeys soon.
+=> keep simple
+6. Do public (lobby) games support async, or only live ones?
+=> support async and live, no difference from player perspective
+7. Is trusting the server clock for timeouts acceptable (section 11)?
+=> acceptable

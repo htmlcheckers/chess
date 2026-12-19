@@ -294,7 +294,7 @@ export class GameRoom {
       this.ensureMeta(room);
       room.meta.updated = Date.now();
       room.meta.expireAt = Date.now() + 30 * 24 * 3600 * 1000;
-      if (Object.keys(room.seats).length >= 2) room.meta.status = 'active';
+      if (Object.keys(room.seats).length >= 2) { room.meta.status = 'active'; room.meta.deadline = Date.now() + 3 * 24 * 3600 * 1000; }
       await this.ctx.storage.put('room', room);
       await this.ctx.storage.setAlarm(Math.min(room.meta.expireAt, room.meta.deadline ?? Infinity));
       for (const r of fresh) this.broadcast({ t: 'step', rev: r.rev, step: r.step, by: r.by, sig: r.sig });
@@ -346,6 +346,12 @@ export class GameRoom {
   async alarm() {
     const room = await this.load(); this.ensureMeta(room);
     const meta = room.meta, now = Date.now();
+    if (meta.deadline && now >= meta.deadline && meta.status === 'active') {
+      meta.status = 'finished'; meta.outcome = { type: 'forfeit' };
+      await this.ctx.storage.put('room', room);
+      this.broadcast({ t: 'meta', meta: room.meta });
+      return;
+    }
     if (now < meta.expireAt) { await this.ctx.storage.setAlarm(Math.min(meta.expireAt, meta.deadline ?? Infinity)); return; }
     const sockets = this.ctx.getWebSockets(), players = new Map();
     for (const ws of sockets) {

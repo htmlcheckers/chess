@@ -7,6 +7,7 @@ import { issue, verifyToken, verifyStep, allow } from './auth.js';
 export { Lobby } from './lobby.js';
 
 const MAX_LOG = 1000, MAX_MSG = 8192, MAX_CHAT = 200, MAX_BATCH = 25, RETENTION_MS = 24 * 3600 * 1000, ID = /^[a-z0-9]{8,24}$/;
+async function sha256Hex(s) { const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join(''); }
 const sameOrigin = req => {
   try { return new URL(req.headers.get('Origin')).origin === new URL(req.url).origin; }
   catch { return false; }
@@ -59,6 +60,70 @@ export default {
       const s = await issue(env, body?.pub);
       return s ? Response.json(s) : new Response('Bad key', { status: 400 });
     }
+    if (path === '/api/rooms' && req.method === 'POST') {
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      const p = token ? await verifyToken(env, token) : null;
+      if (!p) return new Response('Unauthorized', { status: 401 });
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      // Remove this player's previous listing before opening another room.
+      const lobby = env.LOBBY.get(env.LOBBY.idFromName('main'));
+      await lobby.fetch(new Request('https://lobby.internal/internal/listing/withdraw', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ owner: token }),
+      }));
+      const rid = Array.from(crypto.getRandomValues(new Uint8Array(6)), b => (b % 36).toString(36)).join('');
+      const id = env.GAME_ROOM.idFromName(rid);
+      const init = await env.GAME_ROOM.get(id).fetch(new Request('https://do/internal/init', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pid: p.pid, pub: p.pub, name: body?.name, offer: body?.offer }),
+      }));
+      if (!init.ok) return new Response('Init failed', { status: 500 });
+      await env.PLAYER.get(env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/upsert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: p.pid, rid, status: 'open' }) }));
+      return Response.json({ rid });
+    }
+    const rm = path.match(/^\/api\/rooms\/([a-z0-9]+)\/restore$/);
+    if (rm && req.method === 'POST') {
+      if (!ID.test(rm[1])) return new Response('Not found', { status: 404 });
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      const p = await verifyToken(env, token);
+      if (!p) return new Response('Unauthorized', { status: 401 });
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const res = await env.GAME_ROOM.get(env.GAME_ROOM.idFromName(rm[1])).fetch(new Request('https://do/internal/restore', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...body, pid: p.pid, pub: p.pub }),
+      }));
+      return new Response(await res.text(), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+    }
+    const rrm = path.match(/^\/api\/rooms\/([a-z0-9]+)\/remove$/);
+    if (rrm && req.method === 'POST') {
+      if (!ID.test(rrm[1])) return new Response('Not found', { status: 404 });
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      const p = await verifyToken(env, token);
+      if (!p) return new Response('Unauthorized', { status: 401 });
+      const res = await env.GAME_ROOM.get(env.GAME_ROOM.idFromName(rrm[1])).fetch(new Request('https://do/internal/remove', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pid: p.pid, rid: rrm[1] }),
+      }));
+      await env.PLAYER.get(env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/self-remove', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rid: rrm[1] }),
+      }));
+      const text = res.status === 204 ? '' : await res.text();
+      return new Response(text, { status: res.status, headers: res.status === 204 ? {} : { 'Content-Type': 'application/json' } });
+    }
+    if (path === '/api/me/games' && req.method === 'GET') {
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      const p = await verifyToken(env, token);
+      if (!p) return new Response('Unauthorized', { status: 401 });
+      const res = await env.PLAYER.get(env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/games'));
+      return new Response(await res.text(), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (path === '/api/push/subscribe' && req.method === 'POST') {
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      const p = await verifyToken(env, token);
+      if (!p) return new Response('Unauthorized', { status: 401 });
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const res = await env.PLAYER.get(env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+      return new Response(await res.text(), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+    }
     if (path === '/api/lobby/ws') return env.LOBBY.get(env.LOBBY.idFromName('main')).fetch(req);
     const m = path.match(/^\/api\/room\/([a-z0-9]+)\/ws$/);
     if (!m || !ID.test(m[1])) return new Response('Not found', { status: 404 });
@@ -69,10 +134,22 @@ export default {
 export class GameRoom {
   constructor(ctx, env) { this.ctx = ctx; this.env = env; this.mx = Promise.resolve(); }
   async load() { return (await this.ctx.storage.get('room')) ?? { seats: {}, log: [], sigs: [] }; }
+  ensureMeta(room) {
+    if (room.meta) return room.meta;
+    const seats = Object.keys(room.seats || {}).length;
+    const status = seats >= 2 ? 'active' : 'open';
+    const now = Date.now();
+    const expireAt = now + (status === 'open' ? 24 * 3600 * 1000 : 30 * 24 * 3600 * 1000);
+    room.meta = { v: 2, status, cfg: { mode: 'live' }, genesis: null, created: now, updated: now, expireAt,
+      acks: { w: { len: 0, head: null }, b: { len: 0, head: null } },
+      lastSeen: { w: null, b: null }, deadline: null, names: {}, removed: { w: false, b: false } };
+    return room.meta;
+  }
   locked(fn) { const run = this.mx.then(fn); this.mx = run.catch(() => {}); return run; }   // storage + crypto awaits interleave otherwise
   pubs(room) { return { w: room.seats.w?.pub ?? null, b: room.seats.b?.pub ?? null }; }
   hello(room, seat, extra = {}) {
-    return { t: 'hello', seat, log: room.log, sigs: room.sigs, pubs: this.pubs(room), peers: this.peerCount(), transport: this.transportMode(), ...extra };
+    this.ensureMeta(room);
+    return { t: 'hello', seat, log: room.log, sigs: room.sigs, pubs: this.pubs(room), peers: this.peerCount(), transport: this.transportMode(), meta: room.meta, ...extra };
   }
   // 'rtc' only when both seats have a socket reporting an open, confirmed data channel.
   transportMode(exclude = null) {
@@ -85,19 +162,73 @@ export class GameRoom {
     return on.w && on.b ? 'rtc' : 'ws';
   }
   async fetch(req) {
-    if (req.headers.get('Upgrade') !== 'websocket') return new Response('Expected WebSocket', { status: 426 });
-    const url = new URL(req.url), p = await verifyToken(this.env, url.searchParams.get('token'));
+    const url = new URL(req.url);
+    if (req.headers.get('Upgrade') !== 'websocket') {
+      if (url.pathname === '/internal/init' && req.method === 'POST') {
+        let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+        const room = await this.load();
+        this.ensureMeta(room);
+        if (body?.name) room.meta.names = room.meta.names || {};
+        await this.ctx.storage.put('room', room);
+        await this.ctx.storage.setAlarm(Math.min(room.meta.expireAt, room.meta.deadline ?? Infinity));
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.pathname === '/internal/remove' && req.method === 'POST') {
+        let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+        const { pid, rid } = body || {};
+        if (!pid) return new Response('Bad request', { status: 400 });
+        return this.locked(async () => {
+          const room = await this.load(); this.ensureMeta(room);
+          room.meta.removed = room.meta.removed || { w: false, b: false };
+          const seat = ['w','b'].find(s => room.seats[s]?.pid === pid);
+          if (!seat) return new Response('Not found', { status: 404 });
+          room.meta.removed[seat] = true;
+          room.meta.updated = Date.now();
+          const occupied = Object.keys(room.seats);
+          const allRemoved = occupied.length > 0 && occupied.every(s => room.meta.removed[s]);
+          if (allRemoved) {
+            for (const ws of this.ctx.getWebSockets()) try { ws.close(1000, 'Game removed'); } catch {}
+            const r = room.meta.rid || rid;
+            await Promise.all(Object.values(room.seats).map(({ pid }) => pid &&
+              this.env.PLAYER.get(this.env.PLAYER.idFromName(pid)).fetch(new Request('https://do/remove', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rid: r }),
+              }))));
+            await this.ctx.storage.deleteAll();
+            return new Response(null, { status: 204 });
+          }
+          await this.ctx.storage.put('room', room);
+          this.broadcast({ t: 'meta', meta: room.meta });
+          return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        });
+      }
+      if (url.pathname === '/internal/restore' && req.method === 'POST') {
+        let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+        const existing = await this.ctx.storage.get('room');
+        if (existing && existing.meta) return new Response(JSON.stringify({ error: 'exists' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+        const room = { seats: {}, log: Array.isArray(body?.log) ? body.log : [], sigs: Array.isArray(body?.sigs) ? body.sigs : [], meta: null };
+        this.ensureMeta(room);
+        room.meta.status = Object.keys(room.seats).length >= 2 ? 'active' : (room.log.length ? 'active' : 'open');
+        await this.ctx.storage.put('room', room);
+        await this.ctx.storage.setAlarm(Math.min(room.meta.expireAt, room.meta.deadline ?? Infinity));
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('Expected WebSocket', { status: 426 });
+    }
+    const p = await verifyToken(this.env, url.searchParams.get('token'));
     if (!p) return new Response('Unauthorized', { status: 401 });
     const spectator = url.searchParams.get('watch') === '1';
     const admission = spectator ? { room: await this.load(), seat: null, claimed: false } : await this.ctx.storage.transaction(async tx => {
       const room = (await tx.get('room')) ?? { seats: {}, log: [], sigs: [] };
+      this.ensureMeta(room);
       let seat = ['w', 'b'].find(s => room.seats[s]?.pid === p.pid) ?? null, claimed = false;
       if (!seat) {
         seat = ['w', 'b'].find(s => !room.seats[s]) ?? null;
-        if (seat) { room.seats[seat] = { pid: p.pid, pub: p.pub }; await tx.put('room', room); claimed = true; }
+        if (seat) { room.seats[seat] = { pid: p.pid, pub: p.pub }; claimed = true; }
       }
+      await tx.put('room', room);
       return { room, seat, claimed };
     });
+    this.ensureMeta(admission.room);
     const { room, seat } = admission;
     const unclaim = async () => {
       if (!admission.claimed) return;
@@ -116,6 +247,10 @@ export class GameRoom {
       if (res.status === 409) { roomLimit = true; await unclaim(); }
       else if (!res.ok) { await unclaim(); return new Response('Room admission unavailable', { status: 503 }); }
     }
+    if (!roomLimit && admission.claimed && admission.seat) {
+      const st = Object.keys(admission.room.seats).length >= 2 ? 'active' : 'open';
+      await this.env.PLAYER.get(this.env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/upsert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: p.pid, rid, status: st }) }));
+    }
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
     if (roomLimit) {
@@ -124,11 +259,13 @@ export class GameRoom {
       server.close(1008, 'One online room per player');
       return new Response(null, { status: 101, webSocket: client });
     }
+    admission.room.meta.rid = rid;
+    await this.ctx.storage.put('room', admission.room);
     server.serializeAttachment({ seat, rid, pid: p.pid, spectator, rtc: false });
     server.send(JSON.stringify(this.hello(room, seat)));
     this.broadcast({ t: 'peers', n: this.peerCount() });
     if (seat) this.broadcast({ t: 'peer', seat, pub: p.pub });
-    await this.ctx.storage.setAlarm(Date.now() + RETENTION_MS);
+    const _m = admission.room.meta; await this.ctx.storage.setAlarm(Math.min(_m.expireAt, _m.deadline ?? Infinity));
     return new Response(null, { status: 101, webSocket: client });
   }
   peerCount(exclude = null) {
@@ -181,6 +318,14 @@ export class GameRoom {
       return this.broadcast({ t: 'chat', by: seat || (spectator ? 'spectator' : null), text, at: Date.now() });
     }
     if (m.t === 'sync') return this.locked(async () => send(this.hello(await this.load(), seat)));
+    if (m.t === 'ack') return this.locked(async () => {
+      if (!seat) return;
+      const room = await this.load(); this.ensureMeta(room);
+      if (Number.isInteger(m.len) && m.len >= 0) room.meta.acks[seat] = { len: m.len, head: typeof m.head === 'string' ? m.head : null };
+      await this.ctx.storage.put('room', room);
+      this.broadcast({ t: 'meta', meta: room.meta });
+      return;
+    });
     if (m.t === 'steps') return this.locked(() => this.onSteps(a, m, send));
   }
 
@@ -197,9 +342,20 @@ export class GameRoom {
       if (r.fresh) fresh.push(r);
     }
     if (fresh.length) {
+      this.ensureMeta(room);
+      room.meta.updated = Date.now();
+      room.meta.expireAt = Date.now() + 30 * 24 * 3600 * 1000;
+      const outcome = def.outcome(cur.state);
+      if (outcome) {
+        room.meta.status = 'finished'; room.meta.outcome = outcome; room.meta.deadline = null;
+      } else if (Object.keys(room.seats).length >= 2) {
+        room.meta.status = 'active'; room.meta.deadline = Date.now() + 3 * 24 * 3600 * 1000;
+      }
       await this.ctx.storage.put('room', room);
-      await this.ctx.storage.setAlarm(Date.now() + RETENTION_MS);
+      await this.ctx.storage.setAlarm(Math.min(room.meta.expireAt, room.meta.deadline ?? Infinity));
+      if (outcome) await this.indexFinished(room);
       for (const r of fresh) this.broadcast({ t: 'step', rev: r.rev, step: r.step, by: r.by, sig: r.sig });
+      this.broadcast({ t: 'meta', meta: room.meta });
     }
     send(error ? { t: 'err', error } : { t: 'stored', len: room.log.length });
   }
@@ -218,23 +374,57 @@ export class GameRoom {
     const step = raw.resign ? { resign: by } : raw.acceptDraw ? { acceptDraw: true } : {
       from: raw.from, to: raw.to, ...(raw.promo && { promo: raw.promo }), ...(raw.offer === true && { offer: true }),
     };
-    if (typeof sig !== 'string' || !(await verifyStep(room.seats[by].pub, sig, `${rid}:${rev}:${def.serialize(step)}`))) return { error: 'bad signature' };
+    // Hash-chained signature: commits to the whole prefix including this step.
+    const headSteps = [...room.log.slice(0, rev), step];
+    let h = await sha256Hex('chess:' + rid);
+    for (const st of headSteps) h = await sha256Hex(h + ':' + def.serialize(st));
+    const valid = typeof sig === 'string' && (
+      await verifyStep(room.seats[by].pub, sig, `${rid}:${rev}:${h}`) ||
+      await verifyStep(room.seats[by].pub, sig, `${rid}:${rev}:${def.serialize(step)}`)
+    );
+    if (!valid) return { error: 'bad signature' };
     room.log.push(step); room.sigs.push(sig); cur.actors.push(by); cur.state = def.apply(cur.state, step);
     return { fresh: true, rev, by, step, sig };
   }
+  async indexFinished(room) {
+    const rid = room.meta?.rid;
+    if (!rid) return;
+    await Promise.all(Object.values(room.seats || {}).map(({ pid }) => pid &&
+      this.env.PLAYER.get(this.env.PLAYER.idFromName(pid)).fetch(new Request('https://do/upsert', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pid, rid, status: 'finished', finished: true }),
+      }))));
+  }
 
   async webSocketClose(ws) {
-    const { rid, pid } = ws.deserializeAttachment();
+    const { rid, pid, seat } = ws.deserializeAttachment();
     const before = this.transportMode(), after = this.transportMode(ws);
     this.broadcast({ t: 'peers', n: this.peerCount(ws) });
     if (before !== after) this.broadcast({ t: 'transport', mode: after });
     if (pid && !this.ctx.getWebSockets().some(w => w !== ws && w.deserializeAttachment().pid === pid)) {
+      await this.ctx.storage.transaction(async tx => {
+        const room = (await tx.get('room')) ?? { seats: {}, log: [], sigs: [] };
+        this.ensureMeta(room);
+        if (seat) room.meta.lastSeen[seat] = Date.now();
+        await tx.put('room', room);
+      });
       await this.env.LOBBY.get(this.env.LOBBY.idFromName('main')).fetch(new Request('https://lobby.internal/internal/room/detach', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid, rid }),
       }));
     }
   }
   async alarm() {
+    const room = await this.load(); this.ensureMeta(room);
+    const meta = room.meta, now = Date.now();
+    if (meta.deadline && now >= meta.deadline && meta.status === 'active') {
+      meta.status = 'finished'; meta.outcome = { type: 'forfeit' };
+      meta.deadline = null;
+      await this.ctx.storage.put('room', room);
+      await this.indexFinished(room);
+      this.broadcast({ t: 'meta', meta: room.meta });
+      return;
+    }
+    if (now < meta.expireAt) { await this.ctx.storage.setAlarm(Math.min(meta.expireAt, meta.deadline ?? Infinity)); return; }
     const sockets = this.ctx.getWebSockets(), players = new Map();
     for (const ws of sockets) {
       const { pid, rid } = ws.deserializeAttachment();
@@ -244,6 +434,54 @@ export class GameRoom {
     await Promise.all([...players].map(([pid, rid]) => this.env.LOBBY.get(this.env.LOBBY.idFromName('main')).fetch(new Request('https://lobby.internal/internal/room/detach', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid, rid }),
     }))));
+    if (meta.rid) await Promise.all(Object.values(room.seats || {}).map(({ pid }) => pid &&
+      this.env.PLAYER.get(this.env.PLAYER.idFromName(pid)).fetch(new Request('https://do/remove', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rid: meta.rid }),
+      }))));
     await this.ctx.storage.deleteAll();
+  }
+}
+
+
+export class Player {
+  constructor(ctx, env) { this.ctx = ctx; this.env = env; }
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/upsert' && req.method === 'POST') {
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const { pid, rid, status, finished } = body || {};
+      if (!pid || !rid) return new Response('Bad request', { status: 400 });
+      const games = (await this.ctx.storage.get('games')) || {};
+      const unfinished = Object.values(games).filter(g => !g.finished).length;
+      if (!(rid in games) && unfinished >= 10) return new Response(JSON.stringify({ error: 'cap' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+      const prev = games[rid] || {};
+      games[rid] = { ...prev, rid, status: status || prev.status || 'active', finished: finished === true || status === 'finished' || prev.finished === true, updated: Date.now() };
+      await this.ctx.storage.put('games', games);
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.pathname === '/subscribe' && req.method === 'POST') {
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      await this.ctx.storage.put('push', body || null);
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.pathname === '/self-remove' && req.method === 'POST') {
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const games = (await this.ctx.storage.get('games')) || {};
+      if (body?.rid && games[body.rid]) { games[body.rid].removedSelf = true; games[body.rid].updated = Date.now(); }
+      await this.ctx.storage.put('games', games);
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.pathname === '/games') {
+      const games = (await this.ctx.storage.get('games')) || {};
+      return new Response(JSON.stringify({ games: Object.values(games) }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.pathname === '/remove' && req.method === 'POST') {
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const games = (await this.ctx.storage.get('games')) || {};
+      if (body?.rid) delete games[body.rid];
+      await this.ctx.storage.put('games', games);
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response('Not found', { status: 404 });
   }
 }

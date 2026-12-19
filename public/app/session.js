@@ -2,14 +2,28 @@
 // local-first store, and log reconcile. Depends only on the GameDefinition contract.
 import { chess } from '../core/chess.js';
 
+async function sha256Hex(s) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+// Hash-chained head for a game log. Base binds to the room id (genesis binds later).
+async function chainHead(rid, steps) {
+  let h = await sha256Hex('chess:' + rid);
+  for (const st of steps) h = await sha256Hex(h + ':' + chess.serialize(st));
+  return h;
+}
+
 export const store = {
   load(id) { try { return JSON.parse(localStorage.getItem('chess:game:' + id)); } catch { return null; } },
-  save(id, rec) { try { localStorage.setItem('chess:game:' + id, JSON.stringify({ ...rec, v: 1, updated: Date.now() })); } catch {} },
+  save(id, rec) {
+    try { localStorage.setItem('chess:game:' + id, JSON.stringify({ ...rec, v: 2, updated: Date.now() })); return true; }
+    catch { return false; }
+  },
 };
 
 export class GameSession {
   constructor({ id, seat = null, mode, def = chess }) {
-    Object.assign(this, { id, seat, mode, def, log: [], sigs: [], frozen: null, opp: null, ls: {}, offerNext: false });
+    Object.assign(this, { id, seat, mode, def, log: [], sigs: [], frozen: null, opp: null, ls: {}, offerNext: false, pinnedPubs: null });
     this.state = def.initial();
   }
   on(e, f) { (this.ls[e] ??= []).push(f); }
@@ -17,7 +31,7 @@ export class GameSession {
   freeze(reason) { this.frozen = reason; this.emit('freeze', reason); }
   restore() {
     const r = store.load(this.id);
-    if (r) { this.seat ??= r.seat; this.sigs = Array.isArray(r.sigs) ? r.sigs : []; this.replay(r.log); }
+    if (r) { this.seat ??= r.seat; this.sigs = Array.isArray(r.sigs) ? r.sigs : []; this.pinnedPubs = r.pubs || null; this.replay(r.log); }
     return !!r;
   }
   replay(steps) {
@@ -26,8 +40,8 @@ export class GameSession {
     this.quiet = false; this.persist(); this.emit('change');
   }
   persist() {
-    if (this.spectator) return;       // never overwrite a player's record
-    store.save(this.id, { mode: this.mode, seat: this.seat, log: this.log, sigs: this.sigs });
+    if (this.spectator) return true;  // never overwrite a player's record
+    return store.save(this.id, { mode: this.mode, seat: this.seat, log: this.log, sigs: this.sigs, pubs: this.pinnedPubs });
   }
   // Validate, apply, checkpoint locally. Used for local, computer and remote steps alike.
   append(step, actor = step.resign || this.state.turn) {
@@ -92,6 +106,7 @@ const MAX_CHAT = 200, CHAT_BURST = 5, CHAT_PEER_BURST = 15, CHAT_MS = 10000;
 const RTC_OPEN_MS = 15000, ACK_MS = 4000, PING_MS = 8000, DEAD_MS = 25000, CHUNK = 25;
 const backoff = n => Math.min(30000, 1000 * 2 ** n);
 const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
+const samePublicKey = (a, b) => a === b || !!a && !!b && a.kty === b.kty && a.crv === b.crv && a.x === b.x && a.y === b.y;
 
 // One WebSocket per client, always open: signalling and presence, plus moves and chat only while no
 // active WebRTC link exists. Players: White offers to Black. Spectators: offer to a randomly chosen
@@ -104,12 +119,16 @@ export class RemoteOpponent {
       s, room, id, spectator, ws: null, n: 0, dead: false, pubs: { w: null, b: null }, peers: 0, transport: 'ws',
       serverLen: 0, link: null, relays: new Map(), starting: false, rtcTries: 0, rtcRetry: null, acks: new Map(),
       inq: Promise.resolve(), outq: Promise.resolve(), lastSync: 0, lastWant: 0, iceCache: null, iceAt: 0, tick: null,
-      relaySeat: Math.random() < 0.5 ? 'w' : 'b', chatTimes: [],
+      relaySeat: Math.random() < 0.5 ? 'w' : 'b', chatTimes: [], meta: null,
     });
     s.sigs ??= [];
   }
   get rtcActive() { return !!this.link?.active; }
-  payload(rev, step) { return `${this.room}:${rev}:${this.s.def.serialize(step)}`; }
+  async payload(rev, step) {
+    const steps = this.s.log.slice(0, rev).concat([step]);
+    const head = await chainHead(this.room, steps);
+    return `${this.room}:${rev}:${head}`;
+  }
   sigsFor(a, b) { return Array.from({ length: b - a }, (_, i) => this.s.sigs[a + i]); }
 
   // ---- WebSocket ----
@@ -124,6 +143,10 @@ export class RemoteOpponent {
     const ws = (this.ws = new WebSocket(u));
     ws.onopen = () => this.updateNet();
     ws.onmessage = e => { try { this.enqueue(JSON.parse(e.data), null); } catch {} };
+    ws.onerror = () => {
+      if (this.ws !== ws) return;
+      this.ws = null; this.updateNet(); this.reconnectLater();
+    };
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null; this.updateNet(); this.reconnectLater();
@@ -152,7 +175,7 @@ export class RemoteOpponent {
   onLocalMove(step) {
     const rev = this.s.log.length - 1;
     this.outq = this.outq.then(async () => {
-      this.s.sigs[rev] = await this.id.sign(this.payload(rev, step));
+      this.s.sigs[rev] = await this.id.sign(await this.payload(rev, step));
       this.s.persist(); this.afterStep(rev, true);
     }).catch(e => console.warn('chess:', e));
   }
@@ -243,6 +266,7 @@ export class RemoteOpponent {
       case 'peer': if (this.pubs[m.seat] === null && m.pub) this.pubs[m.seat] = m.pub; return;
       case 'peers': this.peers = m.n || 0; s.emit('peers', this.peers); return this.syncRtc();
       case 'transport': this.transport = m.mode === 'rtc' ? 'rtc' : 'ws'; return this.syncRtc();
+      case 'meta': this.meta = m.meta || this.meta; s.emit('meta', this.meta); return;
       case 'signal': return this.handleSignal(m);
       case 'chat': return link ? this.onLinkChat(m, link) : s.emit('chat', m);
       case 'chatErr': return s.emit('chat', { system: true, text: m.error });
@@ -264,7 +288,12 @@ export class RemoteOpponent {
       let st = this.s.def.initial();
       for (let rev = 0; rev < log.length; rev++) {
         const step = log[rev], pub = this.pubs[step.resign || st.turn];
-        if (!pub || typeof sigs[rev] !== 'string' || !(await this.id.verify(pub, sigs[rev], this.payload(rev, step)))) return false;
+        const head = await chainHead(this.room, log.slice(0, rev + 1));
+        const valid = pub && typeof sigs[rev] === 'string' && (
+          await this.id.verify(pub, sigs[rev], `${this.room}:${rev}:${head}`) ||
+          await this.id.verify(pub, sigs[rev], `${this.room}:${rev}:${this.s.def.serialize(step)}`)
+        );
+        if (!valid) return false;
         st = this.s.def.apply(st, step);
       }
       return true;
@@ -274,7 +303,20 @@ export class RemoteOpponent {
     const s = this.s;
     if (m.error === 'room_limit') { s.freeze('You can join only one online game at a time.'); return this.dispose(); }
     this.n = 0; s.seat = m.seat; this.peers = m.peers || 0; this.transport = m.transport === 'rtc' ? 'rtc' : 'ws';
-    if (m.pubs) this.pubs = { w: m.pubs.w ?? null, b: m.pubs.b ?? null };
+    this.meta = m.meta || this.meta;
+    if (m.pubs) {
+      const incoming = { w: m.pubs.w ?? null, b: m.pubs.b ?? null };
+      if (s.pinnedPubs && !!s.pinnedPubs.w && !!s.pinnedPubs.b) {
+        if ((s.pinnedPubs.w && incoming.w && !samePublicKey(s.pinnedPubs.w, incoming.w)) ||
+            (s.pinnedPubs.b && incoming.b && !samePublicKey(s.pinnedPubs.b, incoming.b))) {
+          s.freeze('Opponent identity key mismatch (pinned key).');
+          return;
+        }
+      } else {
+        s.pinnedPubs = incoming; s.persist();
+      }
+      this.pubs = { w: s.pinnedPubs.w ?? incoming.w, b: s.pinnedPubs.b ?? incoming.b };
+    }
     s.emit('peers', this.peers);
     if (Array.isArray(m.log) && Array.isArray(m.sigs)) {
       this.serverLen = m.log.length;
@@ -295,18 +337,28 @@ export class RemoteOpponent {
     if (rev > s.log.length) return link ? this.sendLink(link, { t: 'need', from: s.log.length }) : this.requestSync();
     if (rev < s.log.length) {
       if (ser(s.log[rev]) !== ser(step)) return s.freeze('Conflicting moves were received.');
-      if (link && !this.spectator) this.sendLink(link, { t: 'ack', rev });
+      s.persist();
+      const h = await chainHead(this.room, s.log);
+      if (link && !this.spectator) this.sendLink(link, { t: 'ack', len: s.log.length, head: h });
+      this.sendWs({ t: 'ack', len: s.log.length, head: h });
       return;
     }
     const by = step.resign || s.state.turn, pub = this.pubs[by];     // actor derived locally, never trusted from the wire
-    if (!pub || typeof sig !== 'string' || !(await this.id.verify(pub, sig, this.payload(rev, step)))) throw new BadSig();
+    const valid = pub && typeof sig === 'string' && (
+      await this.id.verify(pub, sig, await this.payload(rev, step)) ||
+      await this.id.verify(pub, sig, `${this.room}:${rev}:${this.s.def.serialize(step)}`)
+    );
+    if (!valid) throw new BadSig();
     if (rev !== s.log.length) return;                             // log moved while verifying
     s.sigs[rev] = sig;
     const v = s.append(step, by);
     if (!v.ok) { delete s.sigs[rev]; return s.freeze('An illegal move was received: ' + v.error); }
     if (!link) this.serverLen = Math.max(this.serverLen, rev + 1);
     this.afterStep(rev, false);
-    if (link && !this.spectator) this.sendLink(link, { t: 'ack', rev });
+    s.persist();
+    const h2 = await chainHead(this.room, s.log);
+    if (link && !this.spectator) this.sendLink(link, { t: 'ack', len: s.log.length, head: h2 });
+    this.sendWs({ t: 'ack', len: s.log.length, head: h2 });
   }
 
   // ---- WebRTC ----

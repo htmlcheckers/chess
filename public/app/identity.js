@@ -52,6 +52,28 @@ async function keys() {
   const priv = await crypto.subtle.importKey('jwk', jwk, ECDSA, false, ['sign']);
   return (pair = { priv, pub: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y } });
 }
+export async function exportKey(passphrase) {
+  const { priv } = await keys();
+  const jwk = await crypto.subtle.exportKey('jwk', priv);
+  const enc = new TextEncoder();
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const baseKey = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, baseKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(jwk)));
+  const out = { salt: b64(salt.buffer), iv: b64(iv.buffer), ct: b64(ct) };
+  return JSON.stringify(out);
+}
+export async function importKey(blob, passphrase) {
+  const { salt, iv, ct } = JSON.parse(blob);
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: unb64(salt), iterations: 100000, hash: 'SHA-256' }, baseKey, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  const jwk = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, key, unb64(ct))));
+  localStorage.setItem('chess:key', JSON.stringify(jwk));
+  pair = null;
+  return true;
+}
 export const identity = {
   async token() {
     if (tok && tok.exp > Date.now() + 300000) return tok.token;

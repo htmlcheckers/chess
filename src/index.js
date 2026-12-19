@@ -72,6 +72,7 @@ export default {
         body: JSON.stringify({ pid: p.pid, pub: p.pub, name: body?.name, offer: body?.offer }),
       }));
       if (!init.ok) return new Response('Init failed', { status: 500 });
+      await env.PLAYER.get(env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/upsert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: p.pid, rid, status: 'open' }) }));
       return Response.json({ rid });
     }
     const rm = path.match(/^\/api\/rooms\/([a-z0-9]+)\/restore$/);
@@ -85,6 +86,13 @@ export default {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...body, pid: p.pid, pub: p.pub }),
       }));
+      return new Response(await res.text(), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (path === '/api/me/games' && req.method === 'GET') {
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      const p = await verifyToken(env, token);
+      if (!p) return new Response('Unauthorized', { status: 401 });
+      const res = await env.PLAYER.get(env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/games'));
       return new Response(await res.text(), { status: res.status, headers: { 'Content-Type': 'application/json' } });
     }
     if (path === '/api/lobby/ws') return env.LOBBY.get(env.LOBBY.idFromName('main')).fetch(req);
@@ -181,6 +189,10 @@ export class GameRoom {
       }));
       if (res.status === 409) { roomLimit = true; await unclaim(); }
       else if (!res.ok) { await unclaim(); return new Response('Room admission unavailable', { status: 503 }); }
+    }
+    if (admission.claimed && admission.seat) {
+      const st = Object.keys(admission.room.seats).length >= 2 ? 'active' : 'open';
+      await env.PLAYER.get(env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/upsert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: p.pid, rid, status: st }) }));
     }
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
@@ -337,5 +349,36 @@ export class GameRoom {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid, rid }),
     }))));
     await this.ctx.storage.deleteAll();
+  }
+}
+
+
+export class Player {
+  constructor(ctx, env) { this.ctx = ctx; this.env = env; }
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/upsert' && req.method === 'POST') {
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const { pid, rid, status } = body || {};
+      if (!pid || !rid) return new Response('Bad request', { status: 400 });
+      const games = (await this.ctx.storage.get('games')) || {};
+      const unfinished = Object.values(games).filter(g => !g.finished).length;
+      if (!(rid in games) && unfinished >= 10) return new Response(JSON.stringify({ error: 'cap' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+      games[rid] = { rid, status: status || 'active', updated: Date.now(), ...(games[rid] || {}) , status: status || games[rid]?.status || 'active' };
+      await this.ctx.storage.put('games', games);
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.pathname === '/games') {
+      const games = (await this.ctx.storage.get('games')) || {};
+      return new Response(JSON.stringify({ games: Object.values(games) }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.pathname === '/remove' && req.method === 'POST') {
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const games = (await this.ctx.storage.get('games')) || {};
+      if (body?.rid) delete games[body.rid];
+      await this.ctx.storage.put('games', games);
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response('Not found', { status: 404 });
   }
 }

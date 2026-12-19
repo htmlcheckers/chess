@@ -16,6 +16,7 @@ function open(session) {
   S?.opp?.dispose(); S = session; sel = null; peers = 0; net = ''; boardFlipped = false;
   S.on('change', render); S.on('freeze', render);
   S.on('net', v => { net = v; render(); }); S.on('peers', n => { peers = n; if (n >= 2 && !S.spectator) { stopQuick(); lobby.withdraw(); } render(); });
+  S.on('meta', () => render());
   S.on('chat', addChat); $('#chatLog').replaceChildren();
   localStorage.setItem('chess:last', JSON.stringify({ id: S.id, mode: S.mode, watch: !!S.spectator }));
   $('#menu').hidden = true; $('#game').hidden = false; render();
@@ -77,6 +78,7 @@ function render() {
   else if (S.spectator) txt = 'Watching this game.';
   else if (S.mode === 'online' && net === 'online' && !S.seat) txt = 'This room is full.';
   else if (S.mode === 'online' && peers < 2 && (S.log?.length || 0) === 0) txt = 'Waiting for your opponent. Share the link below.';
+  else if (S.mode === 'online' && S.seat && S.opp?.meta?.removed?.[S.seat === 'w' ? 'b' : 'w']) txt = 'Opponent removed this game and will not return.';
   else if (S.mode === 'online' && peers < 2) txt = 'Opponent is away. Moves sync when they return.';
   else txt = `${name(st.turn)} to move${king >= 0 ? ', in check' : ''}${S.seat && st.turn === S.seat ? ' (you)' : ''}`;
   if (!out && st.drawOffer && st.drawOffer !== S.seat) txt += ` — ${name(st.drawOffer)} offered a draw.`;
@@ -194,7 +196,8 @@ function renderMyGames(games = []) {
     const updated = document.createElement('span'); updated.textContent = game.updated ? `Updated ${new Date(game.updated).toLocaleString()}` : '';
     info.append(title, updated);
     const button = document.createElement('button'); button.textContent = 'Open'; button.onclick = () => playOnline(game.rid);
-    li.append(info, button); ul.append(li);
+    const remove = document.createElement('button'); remove.textContent = 'Remove'; remove.onclick = () => removeGame(game.rid);
+    li.append(info, button, remove); ul.append(li);
   }
   $('#myGamesNote').textContent = games.length ? '' : 'No unfinished games.';
 }
@@ -207,11 +210,21 @@ async function refreshMyGames() {
     const response = await fetch('/api/me/games', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
     if (!response.ok) throw new Error(`games ${response.status}`);
     const { games = [] } = await response.json();
-    const open = games.filter(game => !game.finished && game.status !== 'finished').sort((a, b) => (b.updated || 0) - (a.updated || 0));
+    const open = games.filter(game => !game.removedSelf && !game.finished && game.status !== 'finished').sort((a, b) => (b.updated || 0) - (a.updated || 0));
     renderMyGames(open);
   } catch (e) {
     note.textContent = 'Could not load your games. Try refreshing.';
     console.warn('chess: game list unavailable', e);
+  }
+}
+async function removeGame(rid) {
+  try {
+    const token = await identity.token();
+    await fetch(`/api/rooms/${rid}/remove`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+    try { localStorage.removeItem('chess:game:' + rid); } catch {}
+    await refreshMyGames();
+  } catch (e) {
+    console.warn('chess: remove failed', e);
   }
 }
 function host(label) {

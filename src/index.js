@@ -93,6 +93,22 @@ export default {
       }));
       return new Response(await res.text(), { status: res.status, headers: { 'Content-Type': 'application/json' } });
     }
+    const rrm = path.match(/^\/api\/rooms\/([a-z0-9]+)\/remove$/);
+    if (rrm && req.method === 'POST') {
+      if (!ID.test(rrm[1])) return new Response('Not found', { status: 404 });
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      const p = await verifyToken(env, token);
+      if (!p) return new Response('Unauthorized', { status: 401 });
+      const res = await env.GAME_ROOM.get(env.GAME_ROOM.idFromName(rrm[1])).fetch(new Request('https://do/internal/remove', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pid: p.pid, rid: rrm[1] }),
+      }));
+      await env.PLAYER.get(env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/self-remove', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rid: rrm[1] }),
+      }));
+      const text = res.status === 204 ? '' : await res.text();
+      return new Response(text, { status: res.status, headers: res.status === 204 ? {} : { 'Content-Type': 'application/json' } });
+    }
     if (path === '/api/me/games' && req.method === 'GET') {
       const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
       const p = await verifyToken(env, token);
@@ -126,7 +142,7 @@ export class GameRoom {
     const expireAt = now + (status === 'open' ? 24 * 3600 * 1000 : 30 * 24 * 3600 * 1000);
     room.meta = { v: 2, status, cfg: { mode: 'live' }, genesis: null, created: now, updated: now, expireAt,
       acks: { w: { len: 0, head: null }, b: { len: 0, head: null } },
-      lastSeen: { w: null, b: null }, deadline: null, names: {} };
+      lastSeen: { w: null, b: null }, deadline: null, names: {}, removed: { w: false, b: false } };
     return room.meta;
   }
   locked(fn) { const run = this.mx.then(fn); this.mx = run.catch(() => {}); return run; }   // storage + crypto awaits interleave otherwise
@@ -156,6 +172,34 @@ export class GameRoom {
         await this.ctx.storage.put('room', room);
         await this.ctx.storage.setAlarm(Math.min(room.meta.expireAt, room.meta.deadline ?? Infinity));
         return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.pathname === '/internal/remove' && req.method === 'POST') {
+        let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+        const { pid, rid } = body || {};
+        if (!pid) return new Response('Bad request', { status: 400 });
+        return this.locked(async () => {
+          const room = await this.load(); this.ensureMeta(room);
+          room.meta.removed = room.meta.removed || { w: false, b: false };
+          const seat = ['w','b'].find(s => room.seats[s]?.pid === pid);
+          if (!seat) return new Response('Not found', { status: 404 });
+          room.meta.removed[seat] = true;
+          room.meta.updated = Date.now();
+          const occupied = Object.keys(room.seats);
+          const allRemoved = occupied.length > 0 && occupied.every(s => room.meta.removed[s]);
+          if (allRemoved) {
+            for (const ws of this.ctx.getWebSockets()) try { ws.close(1000, 'Game removed'); } catch {}
+            const r = room.meta.rid || rid;
+            await Promise.all(Object.values(room.seats).map(({ pid }) => pid &&
+              this.env.PLAYER.get(this.env.PLAYER.idFromName(pid)).fetch(new Request('https://do/remove', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rid: r }),
+              }))));
+            await this.ctx.storage.deleteAll();
+            return new Response(null, { status: 204 });
+          }
+          await this.ctx.storage.put('room', room);
+          this.broadcast({ t: 'meta', meta: room.meta });
+          return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        });
       }
       if (url.pathname === '/internal/restore' && req.method === 'POST') {
         let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
@@ -418,6 +462,13 @@ export class Player {
     if (url.pathname === '/subscribe' && req.method === 'POST') {
       let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
       await this.ctx.storage.put('push', body || null);
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.pathname === '/self-remove' && req.method === 'POST') {
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const games = (await this.ctx.storage.get('games')) || {};
+      if (body?.rid && games[body.rid]) { games[body.rid].removedSelf = true; games[body.rid].updated = Date.now(); }
+      await this.ctx.storage.put('games', games);
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     if (url.pathname === '/games') {

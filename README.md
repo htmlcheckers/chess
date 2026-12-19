@@ -10,9 +10,14 @@ signed identity and signed steps.
     npm run dev
     npm test
 
+Local development serves the original JavaScript modules from `public/app`.
+
 ## Deploy
     npx wrangler secret put SESSION_SECRET
     npm run deploy
+
+Deployment builds the client bundle into the ignored `dist` staging directory. The generated
+bundle and staging files are not tracked in git.
 
 Optional bot protection: create a Turnstile widget, set its site key as the Worker variable
 `TURNSTILE_SITE_KEY`, and add its secret with `npx wrangler secret put TURNSTILE_SECRET_KEY`.

@@ -119,7 +119,7 @@ export class RemoteOpponent {
       s, room, id, spectator, ws: null, n: 0, dead: false, pubs: { w: null, b: null }, peers: 0, transport: 'ws',
       serverLen: 0, link: null, relays: new Map(), starting: false, rtcTries: 0, rtcRetry: null, acks: new Map(),
       inq: Promise.resolve(), outq: Promise.resolve(), lastSync: 0, lastWant: 0, iceCache: null, iceAt: 0, tick: null,
-      relaySeat: Math.random() < 0.5 ? 'w' : 'b', chatTimes: [],
+      relaySeat: Math.random() < 0.5 ? 'w' : 'b', chatTimes: [], meta: null,
     });
     s.sigs ??= [];
   }
@@ -266,6 +266,7 @@ export class RemoteOpponent {
       case 'peer': if (this.pubs[m.seat] === null && m.pub) this.pubs[m.seat] = m.pub; return;
       case 'peers': this.peers = m.n || 0; s.emit('peers', this.peers); return this.syncRtc();
       case 'transport': this.transport = m.mode === 'rtc' ? 'rtc' : 'ws'; return this.syncRtc();
+      case 'meta': this.meta = m.meta || this.meta; s.emit('meta', this.meta); return;
       case 'signal': return this.handleSignal(m);
       case 'chat': return link ? this.onLinkChat(m, link) : s.emit('chat', m);
       case 'chatErr': return s.emit('chat', { system: true, text: m.error });
@@ -302,6 +303,7 @@ export class RemoteOpponent {
     const s = this.s;
     if (m.error === 'room_limit') { s.freeze('You can join only one online game at a time.'); return this.dispose(); }
     this.n = 0; s.seat = m.seat; this.peers = m.peers || 0; this.transport = m.transport === 'rtc' ? 'rtc' : 'ws';
+    this.meta = m.meta || this.meta;
     if (m.pubs) {
       const incoming = { w: m.pubs.w ?? null, b: m.pubs.b ?? null };
       if (s.pinnedPubs && !!s.pinnedPubs.w && !!s.pinnedPubs.b) {

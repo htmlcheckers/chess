@@ -142,6 +142,10 @@ export class RemoteOpponent {
     const ws = (this.ws = new WebSocket(u));
     ws.onopen = () => this.updateNet();
     ws.onmessage = e => { try { this.enqueue(JSON.parse(e.data), null); } catch {} };
+    ws.onerror = () => {
+      if (this.ws !== ws) return;
+      this.ws = null; this.updateNet(); this.reconnectLater();
+    };
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null; this.updateNet(); this.reconnectLater();

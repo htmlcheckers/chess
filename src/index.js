@@ -61,16 +61,15 @@ export default {
       return s ? Response.json(s) : new Response('Bad key', { status: 400 });
     }
     if (path === '/api/rooms' && req.method === 'POST') {
-      // clear any existing lobby listing so room creation can proceed
-      const pid = p.pid;
-      const L = (await env.LOBBY.get(env.LOBBY.idFromName('main')).ctx.storage.get('l')) ?? {};
-      delete L[pid];
-      await env.LOBBY.get(env.LOBBY.idFromName('main')).ctx.storage.put('l', L);
-      await env.LOBBY.get(env.LOBBY.idFromName('main')).alarm();
-      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
       const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
       const p = token ? await verifyToken(env, token) : null;
       if (!p) return new Response('Unauthorized', { status: 401 });
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      // Remove this player's previous listing before opening another room.
+      const lobby = env.LOBBY.get(env.LOBBY.idFromName('main'));
+      await lobby.fetch(new Request('https://lobby.internal/internal/listing/withdraw', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ owner: token }),
+      }));
       const rid = Array.from(crypto.getRandomValues(new Uint8Array(6)), b => (b % 36).toString(36)).join('');
       const id = env.GAME_ROOM.idFromName(rid);
       const init = await env.GAME_ROOM.get(id).fetch(new Request('https://do/internal/init', {

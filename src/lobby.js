@@ -20,6 +20,17 @@ export class Lobby {
 
   async fetch(req) {
     const url = new URL(req.url);
+    if (url.pathname === '/internal/listing/withdraw' && req.method === 'POST') {
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      if (typeof body?.owner !== 'string') return new Response('Bad request', { status: 400 });
+      const { L } = await this.get();
+      let changed = false;
+      for (const [id, listing] of Object.entries(L)) if (listing.owner === body.owner) {
+        delete L[id]; changed = true; this.broadcast({ t: 'del', id });
+      }
+      if (changed) await this.save(L);
+      return new Response(null, { status: 204 });
+    }
     if ((url.pathname === '/internal/room/attach' || url.pathname === '/internal/room/detach') && req.method === 'POST') {
       let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
       const { pid, rid } = body || {};

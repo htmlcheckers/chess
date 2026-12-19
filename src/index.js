@@ -364,7 +364,8 @@ export class Player {
       const games = (await this.ctx.storage.get('games')) || {};
       const unfinished = Object.values(games).filter(g => !g.finished).length;
       if (!(rid in games) && unfinished >= 10) return new Response(JSON.stringify({ error: 'cap' }), { status: 409, headers: { 'Content-Type': 'application/json' } });
-      games[rid] = { rid, status: status || 'active', updated: Date.now(), ...(games[rid] || {}) , status: status || games[rid]?.status || 'active' };
+      const prev = games[rid] || {};
+      games[rid] = { ...prev, rid, status: status || prev.status || 'active', updated: Date.now() };
       await this.ctx.storage.put('games', games);
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }

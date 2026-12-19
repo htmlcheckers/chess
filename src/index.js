@@ -319,7 +319,7 @@ export class GameRoom {
   }
 
   async webSocketClose(ws) {
-    const { rid, pid } = ws.deserializeAttachment();
+    const { rid, pid, seat } = ws.deserializeAttachment();
     const before = this.transportMode(), after = this.transportMode(ws);
     this.broadcast({ t: 'peers', n: this.peerCount(ws) });
     if (before !== after) this.broadcast({ t: 'transport', mode: after });

@@ -199,4 +199,9 @@ lobby.on('none', () => {                       // nobody waiting: open a room an
   quickTimer = setInterval(() => lobby.quick(), 4000);
 });
 lobby.connect();
+const exp=document.createElement('button'); exp.textContent='Export PGN'; exp.style.marginLeft='8px';
+exp.onclick=()=>{ const moves=S.log.map((st,i)=> (i%2===0? (i/2+1)+'. ' : '') + (st.san||st.lan||'')).join(' '); const blob=new Blob([`[Event "Chess"]
+
+${moves}`],{type:'text/plain'}); const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='game.pgn'; a.click(); };
+document.body.appendChild(exp);
 const j = location.hash.match(/^#join=([a-z0-9]{8,24})(?:&watch=1)?$/); if (j) playOnline(j[1], location.hash.endsWith('&watch=1'));

@@ -95,6 +95,14 @@ export default {
       const res = await env.PLAYER.get(env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/games'));
       return new Response(await res.text(), { status: res.status, headers: { 'Content-Type': 'application/json' } });
     }
+    if (path === '/api/push/subscribe' && req.method === 'POST') {
+      const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      const p = await verifyToken(env, token);
+      if (!p) return new Response('Unauthorized', { status: 401 });
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      const res = await env.PLAYER.get(env.PLAYER.idFromName(p.pid)).fetch(new Request('https://do/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+      return new Response(await res.text(), { status: res.status, headers: { 'Content-Type': 'application/json' } });
+    }
     if (path === '/api/lobby/ws') return env.LOBBY.get(env.LOBBY.idFromName('main')).fetch(req);
     const m = path.match(/^\/api\/room\/([a-z0-9]+)\/ws$/);
     if (!m || !ID.test(m[1])) return new Response('Not found', { status: 404 });
@@ -367,6 +375,11 @@ export class Player {
       const prev = games[rid] || {};
       games[rid] = { ...prev, rid, status: status || prev.status || 'active', updated: Date.now() };
       await this.ctx.storage.put('games', games);
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.pathname === '/subscribe' && req.method === 'POST') {
+      let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
+      await this.ctx.storage.put('push', body || null);
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     if (url.pathname === '/games') {

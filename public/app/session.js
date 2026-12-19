@@ -326,7 +326,10 @@ export class RemoteOpponent {
     if (rev > s.log.length) return link ? this.sendLink(link, { t: 'need', from: s.log.length }) : this.requestSync();
     if (rev < s.log.length) {
       if (ser(s.log[rev]) !== ser(step)) return s.freeze('Conflicting moves were received.');
-      if (link && !this.spectator && s.persist()) this.sendLink(link, { t: 'ack', rev });
+      s.persist();
+      const h = await chainHead(this.room, s.log);
+      if (link && !this.spectator) this.sendLink(link, { t: 'ack', len: s.log.length, head: h });
+      this.sendWs({ t: 'ack', len: s.log.length, head: h });
       return;
     }
     const by = step.resign || s.state.turn, pub = this.pubs[by];     // actor derived locally, never trusted from the wire
@@ -337,7 +340,10 @@ export class RemoteOpponent {
     if (!v.ok) { delete s.sigs[rev]; return s.freeze('An illegal move was received: ' + v.error); }
     if (!link) this.serverLen = Math.max(this.serverLen, rev + 1);
     this.afterStep(rev, false);
-    if (link && !this.spectator && s.persist()) this.sendLink(link, { t: 'ack', rev });
+    s.persist();
+    const h2 = await chainHead(this.room, s.log);
+    if (link && !this.spectator) this.sendLink(link, { t: 'ack', len: s.log.length, head: h2 });
+    this.sendWs({ t: 'ack', len: s.log.length, head: h2 });
   }
 
   // ---- WebRTC ----

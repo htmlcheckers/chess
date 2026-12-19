@@ -57,12 +57,15 @@ function showMenu(mode = 'home') {
   $('#computerPanel').hidden = mode !== 'computer';
   $('#onlinePanel').hidden = mode !== 'online';
   if (mode === 'online') refreshMyGames();
+  if (mode === 'computer') refreshMyComputerGames();
 }
 function leave() {
   const mode = S?.mode === 'online' ? 'online' : 'computer';
-  stopQuick(); lobby.withdraw(); S?.opp?.dispose(); S = null;
+  const cancelQuickListing = !!quickRoom;
+  stopQuick();
+  if (cancelQuickListing) lobby.withdraw();
+  S?.opp?.dispose(); S = null;
   history.replaceState(null, '', location.pathname);
-  $('#resume').hidden = !localStorage.getItem('chess:last');
   showMenu(mode);
 }
 
@@ -186,7 +189,6 @@ $('#chatForm').onsubmit = e => {
   if (!text || !S || S.mode !== 'online') return;
   S.opp?.sendChat(text); $('#chatInput').value = '';
 };
-$('#resume').hidden = !localStorage.getItem('chess:last');
 const myName = () => $('#name').value.trim() || 'Guest';
 $('#name').value = localStorage.getItem('chess:name') || '';
 $('#name').oninput = () => localStorage.setItem('chess:name', $('#name').value);
@@ -204,9 +206,16 @@ function renderGames() {
     const age = document.createElement('span');
     age.textContent = own ? (lobby.list.has(l.id) ? 'your open game' : 'your game was claimed; enter to join') : mins < 1 ? 'just now' : mins + ' min ago';
     who.append(age);
+    const actions = document.createElement('div'); actions.className = 'row'; actions.style.margin = '0';
     const b = document.createElement('button'); b.textContent = own ? 'Open' : 'Join';
     b.onclick = () => own ? playOnline(l.id) : lobby.claim(l.id);
-    li.append(who, b); ul.append(li);
+    actions.append(b);
+    if (own && lobby.list.has(l.id)) {
+      const close = document.createElement('button'); close.textContent = 'Close listing';
+      close.onclick = () => { lobby.withdraw(); $('#hostNote').hidden = true; renderGames(); };
+      actions.append(close);
+    }
+    li.append(who, actions); ul.append(li);
   }
 }
 function renderMyGames(games = []) {
@@ -245,6 +254,46 @@ async function refreshMyGames() {
   } catch (e) {
     note.textContent = 'Could not load your games. Try refreshing.';
     console.warn('chess: game list unavailable', e);
+  }
+}
+function renderMyComputerGames(games = []) {
+  const ul = $('#myComputerGames'); ul.replaceChildren();
+  for (const game of games) {
+    const li = document.createElement('li'), info = document.createElement('div');
+    const title = document.createElement('strong'); title.textContent = `Game ${game.rid} (${game.seat === 'w' ? 'White' : 'Black'})`;
+    const updated = document.createElement('span'); updated.textContent = game.updated ? `Updated ${new Date(game.updated).toLocaleString()}` : '';
+    info.append(title, updated);
+    const button = document.createElement('button'); button.textContent = 'Continue'; button.onclick = () => {
+      const s = new GameSession({ id: game.rid, mode: 'computer' });
+      if (!s.restore()) return;
+      s.opp = new ComputerOpponent(s.seat === 'w' ? 'b' : 'w'); open(s); s.opp.onTurnStart(s);
+    };
+    li.append(info, button); ul.append(li);
+  }
+  $('#myComputerGamesNote').textContent = games.length ? '' : 'No previous computer games.';
+}
+async function refreshMyComputerGames() {
+  const note = $('#myComputerGamesNote');
+  if (!note) return;
+  note.textContent = 'Loading your games…';
+  try {
+    const games = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith('chess:game:')) continue;
+      const rid = key.slice('chess:game:'.length);
+      let rec; try { rec = JSON.parse(localStorage.getItem(key)); } catch { continue; }
+      if (!rec || rec.mode !== 'computer') continue;
+      let state = chess.initial();
+      for (const st of (rec.log || [])) try { state = chess.apply(state, st); } catch {}
+      if (chess.outcome(state)) continue;
+      games.push({ rid, updated: rec.updated, seat: rec.seat });
+    }
+    games.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+    renderMyComputerGames(games);
+  } catch (e) {
+    note.textContent = 'Could not load your games. Try refreshing.';
+    console.warn('chess: computer game list unavailable', e);
   }
 }
 async function removeGame(rid) {

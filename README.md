@@ -10,7 +10,8 @@ signed identity and signed steps.
     npm run dev
     npm test
 
-Local development serves the original JavaScript modules from `public/app`.
+Local development serves the original JavaScript modules from `public/app`. Wrangler watches
+the source assets and reloads the browser when they change.
 
 ## Deploy
     npx wrangler secret put SESSION_SECRET

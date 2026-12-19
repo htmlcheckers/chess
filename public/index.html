@@ -7,14 +7,14 @@
 :root{--bg:#2a3340;--ink:#eef2f7;--mute:#a9b6c6;--lt:#c9d3df;--dk:#6f87a3;--hi:#e9c46a;--panel:#35414f}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;display:grid;justify-items:center;padding:20px 12px}
-main{width:min(94vw,560px)}
+main{width:min(94vw,94vh,900px)}
 h1{font:600 2rem Palatino,"Palatino Linotype",Georgia,serif;margin:0 0 4px}
 button{font:inherit;color:inherit;background:var(--panel);border:1px solid #4b5a6b;border-radius:6px;padding:10px 14px;cursor:pointer}
 button:hover:not(:disabled){border-color:var(--hi)} button:disabled{opacity:.45;cursor:default}
 :focus-visible{outline:3px solid var(--hi);outline-offset:2px}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 #status{font-size:1.1rem;min-height:1.6em;margin:8px 0} #net{color:var(--mute);margin:0;min-height:1.5em}
-#board{display:grid;grid-template-columns:repeat(8,1fr);width:100%;aspect-ratio:1;border-radius:6px;overflow:hidden}
+#board{display:grid;grid-template-columns:repeat(8,1fr);width:min(100%,calc(100vh - 220px));aspect-ratio:1;border-radius:6px;overflow:hidden;margin:0 auto}
 .sq{border:0;border-radius:0;padding:0;display:grid;place-items:center;position:relative;aspect-ratio:1;cursor:default;user-select:none}.sq[draggable="true"]{cursor:grab;-moz-user-drag:element}.sq[draggable="true"]:active{cursor:grabbing}
 .lt{background:var(--lt)} .dk{background:var(--dk)}
 .coord{position:absolute;z-index:2;pointer-events:none;font-size:clamp(8px,2vw,12px);font-weight:700;line-height:1}.coord.rank{top:3px;left:4px}.coord.file{right:4px;bottom:3px}.lt .coord{color:#34445a}.dk .coord{color:#f2f4f7}
@@ -29,9 +29,25 @@ button:hover:not(:disabled){border-color:var(--hi)} button:disabled{opacity:.45;
 [hidden]{display:none!important}
 h2{font:600 1.2rem Palatino,Georgia,serif;margin:22px 0 0}#games,#myGames{list-style:none;padding:0;margin:0}#games li,#myGames li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid #4b5a6b}#games span,#myGames span{color:var(--mute);margin-left:8px}#lobbyNote,#myGamesNote{color:var(--mute);margin:8px 0}
 .mode-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:20px 0}.mode-card{min-height:130px;text-align:left;display:flex;flex-direction:column;justify-content:center;gap:8px;padding:20px}.mode-card strong{font-size:1.15rem}.mode-card span{color:var(--mute);font-size:.95rem}
+.game-header{display:flex;align-items:center;gap:10px;margin:8px 0;padding:8px 12px;border-radius:8px;background:#35414f;box-shadow:0 2px 6px #0004}
+.chat-icon{position:relative;background:transparent;border:1px solid #4b5a6b;border-radius:6px;padding:6px 8px;color:var(--ink);cursor:pointer}
+.unread-dot{position:absolute;top:2px;right:2px;width:8px;height:8px;border-radius:50%;background:#d6453d}.unread-dot.hidden{display:none}
+.header-menu{position:relative;margin-left:auto}
+.dropdown{position:absolute;right:0;top:110%;background:#222b36;border:1px solid #4b5a6b;border-radius:6px;padding:4px;display:flex;flex-direction:column;gap:4px;min-width:140px;z-index:20}
+.dropdown.hidden{display:none}
+.dropdown button{background:transparent;border:0;text-align:left;padding:6px 8px;color:var(--ink);cursor:pointer}
+.dropdown button:hover{background:#35414f}.game-header .player.white{color:#f2c14e}.game-header .player.black{color:#2b2b2b;background:#c9d3df;padding:2px 6px;border-radius:4px}.turn{color:var(--mute);font-size:.9rem}
+.game-layout{display:grid;grid-template-columns:1fr 260px;gap:12px;align-items:start}
+.board-area{min-width:0}
+.chat-panel{border:1px solid #4b5a6b;border-radius:6px;padding:8px;background:#222b36;display:flex;flex-direction:column;gap:6px}
+.chat-panel.hidden{display:none}
+.chat-head{display:flex;justify-content:space-between;align-items:center}
+#chatLog{max-height:50vh;min-height:200px;overflow-y:auto}
+@media (max-width:700px){.game-layout{grid-template-columns:1fr}.chat-panel{position:fixed;right:8px;bottom:8px;width:min(90vw,320px);max-height:60vh;z-index:10}.chat-panel.hidden{display:none}}
+#actions{width:100%;margin:8px 0;padding:10px}
+@media (max-width:700px){body{padding:8px}main{max-height:100vh;overflow:auto}}
 </style></head>
 <body><main>
-<h1>Chess</h1>
 <section id="menu">
   <section id="modeChooser">
     <p>Choose how you want to play.</p>
@@ -65,26 +81,46 @@ h2{font:600 1.2rem Palatino,Georgia,serif;margin:22px 0 0}#games,#myGames{list-s
   </section>
 </section>
 <section id="game" hidden>
+  <header id="gameHeader" class="game-header">
+    <div id="playerWhite" class="player white">White</div>
+    <div id="turnInfo" class="turn">Turn</div>
+    <div id="playerBlack" class="player black">Black</div>
+    <div class="header-menu">
+      <button id="menuBtn" type="button" title="Menu" aria-label="Menu">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+      </button>
+      <div id="menuDropdown" class="dropdown hidden">
+        <button id="resignBtn" type="button">Resign</button>
+        <button id="offerDrawBtn" type="button">Offer draw</button>
+        <button id="acceptDrawBtn" type="button">Accept draw</button>
+        <button id="flipBtn" type="button">Flip board</button>
+        <button id="leaveBtn" type="button">Leave game</button>
+        <button id="copy" type="button">Copy invite</button>
+        <button id="copyWatch" type="button">Copy watch</button>
+      </div>
+    </div>
+    <button id="chatBtn" type="button" title="Chat" aria-label="Chat" class="chat-icon">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+      <span id="unreadDot" class="unread-dot hidden"></span>
+    </button>
+  </header>
+  <div hidden><input id="link" readonly><input id="watchLink" readonly></div>
   <p id="net"></p>
-  <div id="status" role="status"></div>
-  <div id="board"></div>
-  <div id="captures" aria-label="Captured pieces and material count">
-    <div class="capture-side"><span>White captured</span><span id="capturedWhite" class="taken"></span></div>
-    <div class="capture-side"><span>Black captured</span><span id="capturedBlack" class="taken"></span></div>
-    <div id="material" class="material"></div>
+  <div class="game-layout">
+    <div class="board-area">
+      <div id="status" role="status"></div>
+      <div id="board"></div>
+      <div id="promo" hidden></div>
+    </div>
+    <aside id="chatPanel" class="chat-panel">
+      <div class="chat-head"><button id="chatToggle" type="button">Chat</button><button id="chatMinimize" type="button">−</button></div>
+      <ol id="chatLog" aria-live="polite"></ol>
+      <form id="chatForm" class="row">
+        <input id="chatInput" maxlength="200" placeholder="Message" aria-label="Chat message" autocomplete="off">
+        <button type="submit">Send</button>
+      </form>
+    </aside>
   </div>
-  <div id="promo" hidden></div>
-  <div class="row"><button id="offerDraw" hidden>Offer draw</button><button id="acceptDraw" hidden>Accept draw</button><button id="flipBoard">Flip board</button><button id="resign">Resign</button><button id="leave">Back to lobby</button></div>
-  <div id="invite" class="row" hidden><input id="link" readonly aria-label="Player invite link"><button id="copy">Copy invite</button><input id="watchLink" readonly aria-label="Spectator link"><button id="copyWatch">Copy watch link</button></div>
-  <p id="moves"></p>
-  <section id="chat" hidden aria-label="Game chat">
-    <h2>Chat</h2>
-    <ol id="chatLog" aria-live="polite"></ol>
-    <form id="chatForm" class="row">
-      <input id="chatInput" maxlength="200" placeholder="Message" aria-label="Chat message" autocomplete="off">
-      <button type="submit">Send</button>
-    </form>
-  </section>
 </section>
 </main>
 <script type="module" src="app/main.js"></script>

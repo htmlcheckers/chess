@@ -90,11 +90,11 @@ function render() {
     if (st.board[i]) b.append(pieceEl(st.board[i]));
     board.append(b);
   }
-  const whiteName = S.mode === 'computer' ? (S.seat === 'w' ? 'You' : 'Computer') : 'White';
-  const blackName = S.mode === 'computer' ? (S.seat === 'b' ? 'You' : 'Computer') : 'Black';
-  $('#playerWhite').textContent = 'White: ' + whiteName;
-  $('#playerBlack').textContent = 'Black: ' + blackName;
-  $('#turnInfo').textContent = S.spectator ? 'Watching' : (S.state.turn === S.seat ? 'Your turn' : "Opponent's turn");
+  $('#turnInfo').textContent = S.spectator ? `${name(S.state.turn)} to move` : (S.state.turn === S.seat ? 'Your turn' : "Opponent's turn");
+  $('#gameHeader').classList.toggle('your-turn', !S.spectator && S.state.turn === S.seat);
+  if ($('#resignBtn')) $('#resignBtn').hidden = !!S.spectator;
+  if ($('#offerDrawBtn')) $('#offerDrawBtn').hidden = !!S.spectator;
+  if ($('#acceptDrawBtn')) $('#acceptDrawBtn').hidden = !!S.spectator || !S.seat || !S.state.drawOffer || S.state.drawOffer === S.seat || !!chess.outcome(S.state);
   let txt;
   if (S.frozen) txt = S.frozen;
   else if (out) txt = out.winner ? `${name(out.winner)} wins by ${out.reason}` : `Draw by ${out.reason}`;
@@ -106,10 +106,18 @@ function render() {
   else txt = `${name(st.turn)} to move${king >= 0 ? ', in check' : ''}${S.seat && st.turn === S.seat ? ' (you)' : ''}`;
   if (!out && st.drawOffer && st.drawOffer !== S.seat) txt += ` — ${name(st.drawOffer)} offered a draw.`;
   else if (!out && S.offerNext) txt += ' — Draw offer will accompany your next move.';
-  $('#status').textContent = txt;
-  $('#net').textContent = S.mode === 'online'
+  const connText = S.mode === 'online'
     ? (net === 'webrtc' ? 'Connected · WebRTC' : net === 'online' ? 'Connected · WebSocket' : 'Reconnecting…')
     : '';
+  $('#net').textContent = connText;
+  const dot = $('#connDot');
+  if (dot) {
+    dot.classList.remove('green','orange','red');
+    if (S.mode !== 'online') dot.classList.add('green');
+    else if (net === 'webrtc' || net === 'online') dot.classList.add('green');
+    else if (net === 'offline') dot.classList.add('red');
+    else dot.classList.add('orange');
+  }
   if (S.mode === 'online') {
     const invite = new URL(location.href), watch = new URL(location.href);
     invite.hash = `join=${S.id}`; watch.hash = `join=${S.id}&watch=1`;
@@ -156,14 +164,16 @@ $('#chooseComputer').onclick = () => showMenu('computer');
 $('#chooseOnline').onclick = () => showMenu('online');
 document.querySelectorAll('.backToModes').forEach(button => { button.onclick = () => showMenu('home'); });
 $('#refreshMyGames').onclick = refreshMyGames;
-$('#resignBtn').onclick = () => { if (S) S.play({ resign: S.seat }); $('#menuDropdown').classList.add('hidden'); };
-$('#offerDrawBtn').onclick = () => { if (S) S.toggleDrawOffer(); $('#menuDropdown').classList.add('hidden'); };
+$('#leaveBtn').onclick = () => { leave(); };
+$('#menuBtn').onclick = () => $('#menuDropdown').classList.toggle('hidden');
+$('#actionMenuBtn').onclick = () => $('#actionSubmenu').classList.toggle('hidden');
+$('#inviteMenuBtn').onclick = () => $('#inviteSubmenu').classList.toggle('hidden');
+$('#resignBtn').onclick = () => { if (!S) return; if (confirm('Are you sure you want to resign?')) { S.play({ resign: S.seat }); $('#menuDropdown').classList.add('hidden'); } };
+$('#offerDrawBtn').onclick = () => { if (!S) return; if (confirm('Are you sure you want to offer a draw?')) { S.toggleDrawOffer(); $('#menuDropdown').classList.add('hidden'); } };
 $('#acceptDrawBtn').onclick = () => { if (S) S.play({ acceptDraw: true }); $('#menuDropdown').classList.add('hidden'); };
 $('#flipBtn').onclick = () => { boardFlipped = !boardFlipped; render(); $('#menuDropdown').classList.add('hidden'); };
-$('#leaveBtn').onclick = () => { leave(); $('#menuDropdown').classList.add('hidden'); };
-$('#copy').onclick = () => { navigator.clipboard?.writeText($('#link').value); $('#menuDropdown').classList.add('hidden'); };
-$('#copyWatch').onclick = () => { navigator.clipboard?.writeText($('#watchLink').value); $('#menuDropdown').classList.add('hidden'); };
-$('#menuBtn').onclick = () => $('#menuDropdown').classList.toggle('hidden');
+$('#copy').onclick = async () => { await navigator.clipboard?.writeText($('#link').value); const m=$('#copiedMsg'); m.classList.remove('hidden'); setTimeout(()=>m.classList.add('hidden'),1200); };
+$('#copyWatch').onclick = async () => { await navigator.clipboard?.writeText($('#watchLink').value); const m=$('#copiedMsg'); m.classList.remove('hidden'); setTimeout(()=>m.classList.add('hidden'),1200); };
 $('#chatBtn').onclick = () => { $('#chatPanel').classList.toggle('hidden'); $('#unreadDot').classList.add('hidden'); };
 $('#chatToggle').onclick = () => $('#chatPanel').classList.toggle('hidden');
 $('#chatMinimize').onclick = () => $('#chatPanel').classList.add('hidden');
@@ -308,6 +318,12 @@ lobby.on('none', () => {                       // nobody waiting: open a room an
   quickTimer = setInterval(() => lobby.quick(), 4000);
 });
 lobby.connect();
+document.addEventListener('click', e => {
+  const panel = $('#chatPanel');
+  if (!panel || panel.classList.contains('hidden')) return;
+  if (panel.contains(e.target) || e.target === $('#chatBtn')) return;
+  if (window.innerWidth < 700) panel.classList.add('hidden');
+});
 refreshMyComputerGames();
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshMyGames(); });
 const j = location.hash.match(/^#join=([a-z0-9]{8,24})(?:&watch=1)?$/); if (j) playOnline(j[1], location.hash.endsWith('&watch=1'));

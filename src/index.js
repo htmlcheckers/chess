@@ -61,6 +61,12 @@ export default {
       return s ? Response.json(s) : new Response('Bad key', { status: 400 });
     }
     if (path === '/api/rooms' && req.method === 'POST') {
+      // clear any existing lobby listing so room creation can proceed
+      const pid = p.pid;
+      const L = (await env.LOBBY.get(env.LOBBY.idFromName('main')).ctx.storage.get('l')) ?? {};
+      delete L[pid];
+      await env.LOBBY.get(env.LOBBY.idFromName('main')).ctx.storage.put('l', L);
+      await env.LOBBY.get(env.LOBBY.idFromName('main')).alarm();
       let body; try { body = await req.json(); } catch { return new Response('Bad request', { status: 400 }); }
       const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
       const p = token ? await verifyToken(env, token) : null;

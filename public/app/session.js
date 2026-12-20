@@ -1,6 +1,7 @@
 // Platform layer: session (state + log + events), opponent port (computer | remote),
 // local-first store, and log reconcile. Depends only on the GameDefinition contract.
 import { chess } from '../core/chess.js';
+import { t } from './i18n.js';
 
 async function sha256Hex(s) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
@@ -162,7 +163,7 @@ export class RemoteOpponent {
   fail(e) { if (e instanceof BadSig) this.badSignature(); else console.warn('chess:', e); }   // only a bad signature is fatal
   badSignature() {
     if (this.dead) return;
-    this.s.freeze('A move failed signature verification.'); this.dispose();
+    this.s.freeze(t('frozen.prefix')); this.dispose();
   }
   updateNet() { this.s.emit('net', this.rtcActive ? 'webrtc' : this.ws?.readyState === 1 ? 'online' : 'offline'); }
   reportTransport(mode) { if (!this.spectator) this.sendWs({ t: 'transport', mode }); }
@@ -269,10 +270,10 @@ export class RemoteOpponent {
       case 'meta': this.meta = m.meta || this.meta; s.emit('meta', this.meta); return;
       case 'signal': return this.handleSignal(m);
       case 'chat': return link ? this.onLinkChat(m, link) : s.emit('chat', m);
-      case 'chatErr': return s.emit('chat', { system: true, text: m.error });
+      case 'chatErr': return s.emit('chat', { system: true, text: chatErrText(m.error) });
       case 'err':
         if (m.error === 'ahead') return this.requestSync();       // room lost its log: resync, then push again
-        return s.freeze('The room rejected a move: ' + m.error);
+        return s.freeze(t('errors.roomRejected', { error: translateError(m.error) }));
       case 'ready':
         if (!link) return;
         link.gotReady = true; link.peerLen = Number.isInteger(m.len) ? m.len : 0;
@@ -301,7 +302,7 @@ export class RemoteOpponent {
   }
   async onHello(m) {
     const s = this.s;
-    if (m.error === 'room_limit') { s.freeze('You can join only one online game at a time.'); return this.dispose(); }
+    if (m.error === 'room_limit') { s.freeze(t('errors.roomLimit')); return this.dispose(); }
     this.n = 0; s.seat = m.seat; this.peers = m.peers || 0; this.transport = m.transport === 'rtc' ? 'rtc' : 'ws';
     this.meta = m.meta || this.meta;
     if (m.pubs) {
@@ -309,7 +310,7 @@ export class RemoteOpponent {
       if (s.pinnedPubs && !!s.pinnedPubs.w && !!s.pinnedPubs.b) {
         if ((s.pinnedPubs.w && incoming.w && !samePublicKey(s.pinnedPubs.w, incoming.w)) ||
             (s.pinnedPubs.b && incoming.b && !samePublicKey(s.pinnedPubs.b, incoming.b))) {
-          s.freeze('Opponent identity key mismatch (pinned key).');
+          s.freeze(t('errors.identityMismatch'));
           return;
         }
       } else {
@@ -322,7 +323,7 @@ export class RemoteOpponent {
       this.serverLen = m.log.length;
       if (!(await this.verifyLog(m.log, m.sigs))) throw new BadSig();
       const ser = s.def.serialize, { action } = reconcile(s.log.map(ser), m.log.map(ser));
-      if (action === 'conflict') return s.freeze('Your saved game and the room disagree.');
+      if (action === 'conflict') return s.freeze(t('errors.savedGameDisagree'));
       if (action === 'server') { s.sigs = m.sigs.slice(0, m.log.length); s.replay(m.log); }
       else if (action === 'push' && !this.rtcActive) this.flushWs();   // WebRTC peers sync over the channel instead
       s.persist(); s.emit('change');
@@ -336,7 +337,7 @@ export class RemoteOpponent {
     if (link && link !== this.link) return;                       // relay links carry nothing inbound
     if (rev > s.log.length) return link ? this.sendLink(link, { t: 'need', from: s.log.length }) : this.requestSync();
     if (rev < s.log.length) {
-      if (ser(s.log[rev]) !== ser(step)) return s.freeze('Conflicting moves were received.');
+      if (ser(s.log[rev]) !== ser(step)) return s.freeze(t('errors.conflictingMoves'));
       s.persist();
       const h = await chainHead(this.room, s.log);
       if (link && !this.spectator) this.sendLink(link, { t: 'ack', len: s.log.length, head: h });
@@ -352,7 +353,7 @@ export class RemoteOpponent {
     if (rev !== s.log.length) return;                             // log moved while verifying
     s.sigs[rev] = sig;
     const v = s.append(step, by);
-    if (!v.ok) { delete s.sigs[rev]; return s.freeze('An illegal move was received: ' + v.error); }
+    if (!v.ok) { delete s.sigs[rev]; return s.freeze(t('errors.illegalMoveReceived', { error: translateError(v.error) })); }
     if (!link) this.serverLen = Math.max(this.serverLen, rev + 1);
     this.afterStep(rev, false);
     s.persist();
@@ -524,4 +525,25 @@ export class RemoteOpponent {
     for (const r of [...this.relays.values()]) this.closeLink(r);
     try { this.ws?.close(); } catch {}
   }
+}
+
+function chatErrText(err) {
+  if (err === 'Slow down: 5 messages per 10 seconds.') return t('chat.slowDown');
+  const m = /^Messages must be 1-(\d+) characters\.$/.exec(err || '');
+  if (m) return t('chat.messagesLength', { max: m[1] });
+  return err;
+}
+function translateError(err) {
+  const map = {
+    'game over': t('errors.gameOver'),
+    'illegal move': t('errors.illegalMove'),
+    'bad step': t('errors.badStep'),
+    'conflict': t('errors.conflict'),
+    'ahead': t('errors.ahead'),
+    'log full': t('errors.logFull'),
+    'bad signature': t('errors.badSignature'),
+    'spectators are read-only': t('errors.spectatorsReadOnly'),
+    'bad steps': t('errors.badSteps'),
+  };
+  return map[err] || err;
 }

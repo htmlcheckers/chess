@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 // Piece art: vector SVGs in public/img (wK.svg ... bP.svg). Replace the files, or point `src` elsewhere.
 // Clear `src` to fall back to the coloured-square placeholder (`color`).
 export const PIECE_ASSETS = {
@@ -8,7 +9,7 @@ export const PIECE_ASSETS = {
 };
 export const PIECE_NAMES = { K: 'King', Q: 'Queen', R: 'Rook', B: 'Bishop', N: 'Knight', P: 'Pawn' };
 export function pieceEl(code) {
-  const a = PIECE_ASSETS[code], name = `${code[0] === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[code[1]]}`;
+  const a = PIECE_ASSETS[code], name = `${code[0] === 'w' ? t('color.white') : t('color.black')} ${t('piece.' + PIECE_NAMES[code[1]])}`;
   const el = document.createElement(a.src ? 'img' : 'span');
   el.className = 'chip'; el.title = name; el.setAttribute('aria-label', name); el.draggable = false;
   if (a.src) { el.src = a.src; el.alt = name; } else el.style.background = a.color;
